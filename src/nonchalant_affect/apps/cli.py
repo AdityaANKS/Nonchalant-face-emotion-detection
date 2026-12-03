@@ -1,0 +1,181 @@
+"""Command-line interface uniting live monitoring, SSL/multimodal training, and data collection."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+from pathlib import Path
+from typing import Sequence
+
+from nonchalant_affect.apps.collect_session import (
+    export_session_to_training_windows,
+    run_guided_collection,
+)
+from nonchalant_affect.apps.live_monitor import run_live_monitor
+from nonchalant_affect.apps.session_archive import format_summary_text, summarize_saved_session
+from nonchalant_affect.training.datasets import generate_synthetic_multimodal_dataset
+from nonchalant_affect.training.multimodal_model import train_multimodal
+from nonchalant_affect.training.ssl_pretrain import pretrain_ssl
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nonchalant-affect",
+        description="Subtle/nonchalant facial emotion + rPPG pulse/HRV analysis toolkit.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # Path 1: Live monitor
+    p_mon = sub.add_parser("monitor", help="Run real-time webcam or video-file affect + rPPG + voice monitor.")
+    p_mon.add_argument("--source", default="0", help="Webcam index (0) or path to video file.")
+    p_mon.add_argument("--calibration-sec", type=float, default=20.0, help="Neutral baseline duration in seconds.")
+    p_mon.add_argument("--method", default="hybrid", choices=["hybrid", "pos", "ycgco_cg", "chrom"])
+    p_mon.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "bbox"])
+    p_mon.add_argument("--model-path", default="models/face_landmarker.task")
+    p_mon.add_argument("--export-jsonl", default=None, help="Optional JSONL telemetry output path.")
+    p_mon.add_argument("--headless", action="store_true", help="Run without OpenCV GUI window.")
+    p_mon.add_argument("--magnify", action="store_true", help="Display side-by-side motion-magnified view.")
+    p_mon.add_argument("--no-audio", action="store_true", help="Disable live microphone vocal analysis.")
+    p_mon.add_argument("--audio-device", default=None, help="Optional microphone index or name.")
+    p_mon.add_argument("--no-save-session", action="store_true", help="Disable automatic telemetry + event + summary saving.")
+    p_mon.add_argument("--session-dir", default=None, help="Directory for telemetry.csv, events.csv, and deterministic summary.")
+    p_mon.add_argument("--fusion-ckpt", default=None, help="Optional trained multimodal fusion .pt checkpoint for GPU inference.")
+    p_mon.add_argument("--lock-exposure", action="store_true", help="Attempt locking camera auto-exposure for cleaner rPPG.")
+
+    # Path 3: Guided data collection
+    p_col = sub.add_parser("collect", help="Run guided protocol recorder for neutral/cognitive/concealed affect data.")
+    p_col.add_argument("--subject-id", required=True, help="Participant identifier.")
+    p_col.add_argument("--output-dir", default="data/sessions")
+    p_col.add_argument("--camera", type=int, default=0)
+    p_col.add_argument("--fps", type=float, default=30.0)
+    p_col.add_argument("--no-audio", action="store_true", help="Disable microphone audio.wav recording.")
+    p_col.add_argument("--audio-device", default=None, help="Optional microphone index or name.")
+
+    p_exp = sub.add_parser("extract-session", help="Convert collected session into Path 2 training windows.")
+    p_exp.add_argument("--session-dir", required=True)
+    p_exp.add_argument("--output-dir", default="data/processed")
+    p_exp.add_argument("--external-hr-csv", default=None, help="Optional contact HR CSV (timestamp_s,hr_bpm).")
+    p_exp.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "bbox"])
+
+    # Path 2: SSL + Multimodal training
+    p_ssl = sub.add_parser("pretrain-ssl", help="Self-supervised pretraining on unlabeled facial AU sequences.")
+    p_ssl.add_argument("--manifest", required=True)
+    p_ssl.add_argument("--out", default="models/ssl_encoder.pt")
+    p_ssl.add_argument("--epochs", type=int, default=15)
+    p_ssl.add_argument("--batch-size", type=int, default=16)
+    p_ssl.add_argument("--lr", type=float, default=1e-3)
+
+    p_trn = sub.add_parser("train-fusion", help="Train cross-modal attention network (AU + rPPG).")
+    p_trn.add_argument("--manifest", required=True)
+    p_trn.add_argument("--out", default="models/multimodal_fusion.pt")
+    p_trn.add_argument("--ssl-ckpt", default=None)
+    p_trn.add_argument("--epochs", type=int, default=20)
+    p_trn.add_argument("--batch-size", type=int, default=16)
+    p_trn.add_argument("--lr", type=float, default=1e-3)
+
+    p_demo = sub.add_parser("synth-demo", help="Generate synthetic data, run SSL pretraining, and train fusion model.")
+    p_demo.add_argument("--work-dir", default="data/synth_demo")
+    p_demo.add_argument("--epochs-ssl", type=int, default=8)
+    p_demo.add_argument("--epochs-fusion", type=int, default=12)
+
+    p_sum = sub.add_parser("summarize-session", help="Generate non-AI deterministic summary from a saved live session.")
+    p_sum.add_argument("--session-dir", required=True)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "monitor":
+        audio_dev = int(args.audio_device) if (args.audio_device and str(args.audio_device).isdigit()) else args.audio_device
+        run_live_monitor(
+            source=args.source,
+            calibration_seconds=args.calibration_sec,
+            method=args.method,
+            backend=args.backend,
+            model_path=args.model_path,
+            export_jsonl=args.export_jsonl,
+            headless=args.headless,
+            magnify=args.magnify,
+            enable_audio=not args.no_audio,
+            audio_device=audio_dev,
+            save_session=not args.no_save_session,
+            session_dir=args.session_dir,
+            fusion_ckpt=args.fusion_ckpt,
+            lock_exposure=args.lock_exposure,
+        )
+        return 0
+
+    if args.command == "collect":
+        audio_dev = int(args.audio_device) if (args.audio_device and str(args.audio_device).isdigit()) else args.audio_device
+        out = run_guided_collection(
+            subject_id=args.subject_id,
+            output_dir=args.output_dir,
+            camera_index=args.camera,
+            target_fps=args.fps,
+            record_audio=not args.no_audio,
+            audio_device=audio_dev,
+        )
+        print(f"Saved collected session to: {out}")
+        return 0
+
+    if args.command == "extract-session":
+        manifest = export_session_to_training_windows(
+            session_dir=args.session_dir,
+            output_dir=args.output_dir,
+            external_hr_csv=args.external_hr_csv,
+            backend=args.backend,
+        )
+        print(f"Exported manifest: {manifest}")
+        return 0
+
+    if args.command == "pretrain-ssl":
+        summary = pretrain_ssl(
+            manifest_path=args.manifest,
+            checkpoint_out=args.out,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            lr=args.lr,
+        )
+        print(json.dumps(asdict(summary), indent=2))
+        return 0
+
+    if args.command == "train-fusion":
+        summary = train_multimodal(
+            manifest_path=args.manifest,
+            checkpoint_out=args.out,
+            ssl_checkpoint=args.ssl_ckpt,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            lr=args.lr,
+        )
+        print(json.dumps(asdict(summary), indent=2))
+        return 0
+
+    if args.command == "synth-demo":
+        work = Path(args.work_dir)
+        unl_man, lbl_man = generate_synthetic_multimodal_dataset(work / "dataset")
+        ssl_sum = pretrain_ssl(
+            manifest_path=unl_man,
+            checkpoint_out=work / "ssl_encoder.pt",
+            epochs=args.epochs_ssl,
+        )
+        trn_sum = train_multimodal(
+            manifest_path=lbl_man,
+            checkpoint_out=work / "multimodal_fusion.pt",
+            ssl_checkpoint=ssl_sum.checkpoint_path,
+            epochs=args.epochs_fusion,
+        )
+        print("SSL summary:", json.dumps(asdict(ssl_sum), indent=2))
+        print("Fusion summary:", json.dumps(asdict(trn_sum), indent=2))
+        return 0
+
+    if args.command == "summarize-session":
+        summary = summarize_saved_session(args.session_dir)
+        print(format_summary_text(summary))
+        return 0
+
+    return 1
