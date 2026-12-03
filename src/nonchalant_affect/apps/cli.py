@@ -14,6 +14,8 @@ from nonchalant_affect.apps.collect_session import (
 )
 from nonchalant_affect.apps.live_monitor import run_live_monitor
 from nonchalant_affect.apps.session_archive import format_summary_text, summarize_saved_session
+from nonchalant_affect.config import SystemOneConfig
+from nonchalant_affect.decision.kev_client import KevDecisionClient, format_summary_state
 from nonchalant_affect.training.datasets import generate_synthetic_multimodal_dataset
 from nonchalant_affect.training.multimodal_model import train_multimodal
 from nonchalant_affect.training.ssl_pretrain import pretrain_ssl
@@ -42,6 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_mon.add_argument("--session-dir", default=None, help="Directory for telemetry.csv, events.csv, and deterministic summary.")
     p_mon.add_argument("--fusion-ckpt", default=None, help="Optional trained multimodal fusion .pt checkpoint for GPU inference.")
     p_mon.add_argument("--lock-exposure", action="store_true", help="Attempt locking camera auto-exposure for cleaner rPPG.")
+    p_mon.add_argument("--kev", action="store_true", help="Enable non-blocking jaredpalmer/kev System One decisions.")
+    p_mon.add_argument("--kev-url", default="http://127.0.0.1:8009", help="Base URL for kev.serve or /v1/systemone API.")
+    p_mon.add_argument("--kev-model", default="kev-latest", help="Model identifier sent to /v1/systemone.")
+    p_mon.add_argument("--kev-api-key", default=None, help="Optional Bearer token for hosted /v1/systemone endpoints.")
+    p_mon.add_argument("--kev-interval", type=float, default=5.0, help="Evaluation cadence in seconds for live Kev updates.")
 
     # Path 3: Guided data collection
     p_col = sub.add_parser("collect", help="Run guided protocol recorder for neutral/cognitive/concealed affect data.")
@@ -82,6 +89,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum = sub.add_parser("summarize-session", help="Generate non-AI deterministic summary from a saved live session.")
     p_sum.add_argument("--session-dir", required=True)
 
+    p_kev = sub.add_parser("kev-decide", help="Evaluate saved summary or custom state via jaredpalmer/kev System One API.")
+    p_kev.add_argument("--session-dir", default=None, help="Saved session directory containing summary.json or telemetry.csv.")
+    p_kev.add_argument("--state-text", default=None, help="Direct plain-text state block to evaluate.")
+    p_kev.add_argument("--kev-url", default="http://127.0.0.1:8009", help="Base URL for kev.serve or /v1/systemone API.")
+    p_kev.add_argument("--kev-model", default="kev-latest", help="Model identifier sent to /v1/systemone.")
+    p_kev.add_argument("--kev-api-key", default=None, help="Optional Bearer token for hosted /v1/systemone endpoints.")
+    p_kev.add_argument("--print-payload", action="store_true", help="Print the System One JSON request without sending HTTP.")
+    p_kev.add_argument("--save", action="store_true", help="Write kev_decisions.json inside --session-dir.")
+
     return parser
 
 
@@ -106,6 +122,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             session_dir=args.session_dir,
             fusion_ckpt=args.fusion_ckpt,
             lock_exposure=args.lock_exposure,
+            kev_enabled=args.kev,
+            kev_url=args.kev_url,
+            kev_model=args.kev_model,
+            kev_api_key=args.kev_api_key,
+            kev_interval_s=args.kev_interval,
         )
         return 0
 
@@ -177,5 +198,48 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary = summarize_saved_session(args.session_dir)
         print(format_summary_text(summary))
         return 0
+
+    if args.command == "kev-decide":
+        if args.state_text is not None:
+            state_text = str(args.state_text)
+        elif args.session_dir is not None:
+            session_path = Path(args.session_dir)
+            summary_json = session_path / "summary.json"
+            if summary_json.exists():
+                summary = json.loads(summary_json.read_text(encoding="utf-8"))
+            else:
+                summary = summarize_saved_session(session_path)
+            state_text = format_summary_state(summary)
+        else:
+            parser.error("Provide either --session-dir or --state-text for kev-decide.")
+
+        cfg = SystemOneConfig(
+            enabled=True,
+            base_url=args.kev_url,
+            model=args.kev_model,
+            api_key=args.kev_api_key,
+        )
+        client = KevDecisionClient(cfg)
+        if args.print_payload:
+            print(json.dumps(client.build_payload(state_text), indent=2))
+            return 0
+
+        res = client.decide(state_text)
+        out = {
+            "ok": res.ok,
+            "model": res.model,
+            "latency_ms": round(res.latency_ms, 2),
+            "nouls": res.nouls,
+            "choices": res.choices,
+            "choice_probs": res.choice_probs,
+            "scores": res.scores,
+            "error": res.error,
+            "state_text": res.state_text,
+        }
+        if args.save and args.session_dir is not None:
+            out_path = Path(args.session_dir) / "kev_decisions.json"
+            out_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
+        print(json.dumps(out, indent=2))
+        return 0 if res.ok else 1
 
     return 1

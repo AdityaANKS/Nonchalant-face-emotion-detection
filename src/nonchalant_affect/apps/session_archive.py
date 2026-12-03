@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -13,11 +13,15 @@ from nonchalant_affect.apps.live_monitor import FrameStepOutput
 from nonchalant_affect.face.action_units import AU_NAMES
 from nonchalant_affect.fusion.baseline import SubjectBaseline
 
+if TYPE_CHECKING:
+    from nonchalant_affect.decision.kev_client import KevDecisionResult
+
 
 def _step_to_flat_record(
     step: FrameStepOutput,
     baseline: SubjectBaseline,
     frame_idx: int,
+    kev_result: Optional[KevDecisionResult] = None,
 ) -> Dict[str, Any]:
     """Flatten live biometric, vocal, and facial readings into one ML-ready dict."""
     est = step.estimate
@@ -64,6 +68,21 @@ def _step_to_flat_record(
         "shimmer_pct": round(float(step.vocal.shimmer_pct), 4) if (step.vocal and step.vocal.shimmer_pct is not None) else None,
         "hnr_db": round(float(step.vocal.hnr_db), 3) if (step.vocal and step.vocal.hnr_db is not None) else None,
         "pause_ratio": round(float(step.vocal.pause_ratio), 4) if step.vocal is not None else 0.0,
+        "kev_state": (
+            kev_result.choices.get("affect_state")
+            if (kev_result is not None and kev_result.ok)
+            else None
+        ),
+        "kev_concealed_tension": (
+            round(float(kev_result.nouls["concealed_tension"]), 4)
+            if (kev_result is not None and kev_result.ok and "concealed_tension" in kev_result.nouls)
+            else None
+        ),
+        "kev_needs_break": (
+            round(float(kev_result.nouls["needs_break_fatigue"]), 4)
+            if (kev_result is not None and kev_result.ok and "needs_break_fatigue" in kev_result.nouls)
+            else None
+        ),
     }
     for i, au_name in enumerate(AU_NAMES):
         row[f"{au_name}_raw"] = round(float(step.face_dynamics.au_vector[i]), 5)
@@ -110,8 +129,9 @@ class SessionArchiver:
         frame_idx: int,
         event_type: str,
         prev_state: Optional[str] = None,
+        kev_result: Optional[KevDecisionResult] = None,
     ) -> Dict[str, Any]:
-        rec = _step_to_flat_record(step, baseline, frame_idx)
+        rec = _step_to_flat_record(step, baseline, frame_idx, kev_result=kev_result)
         rec["event_type"] = event_type
         rec["prev_state_label"] = prev_state or ""
         self._event_rows.append(rec)
@@ -127,10 +147,13 @@ class SessionArchiver:
         baseline: SubjectBaseline,
         frame_idx: int,
         manual_marker: bool = False,
+        kev_result: Optional[KevDecisionResult] = None,
     ) -> Optional[Dict[str, Any]]:
         """Log compact telemetry row and state-change event without saving image files."""
         if (step.timestamp - self._last_tel_t) >= self.telemetry_interval_s or manual_marker:
-            self._telemetry_rows.append(_step_to_flat_record(step, baseline, frame_idx))
+            self._telemetry_rows.append(
+                _step_to_flat_record(step, baseline, frame_idx, kev_result=kev_result)
+            )
             self._last_tel_t = float(step.timestamp)
 
         self._last_step = step
@@ -142,6 +165,7 @@ class SessionArchiver:
                 step, baseline, frame_idx,
                 event_type="manual_marker",
                 prev_state=self._last_event_state,
+                kev_result=kev_result,
             )
 
         if not self._start_captured and step.face_obs.detected:
@@ -150,6 +174,7 @@ class SessionArchiver:
                 step, baseline, frame_idx,
                 event_type="session_start",
                 prev_state=None,
+                kev_result=kev_result,
             )
 
         if not self._calibrated_captured and step.is_calibrated:
@@ -158,6 +183,7 @@ class SessionArchiver:
                 step, baseline, frame_idx,
                 event_type="baseline_calibrated",
                 prev_state=self._last_event_state,
+                kev_result=kev_result,
             )
 
         if (step.timestamp - self._last_event_t) >= self.event_cooldown_s:
@@ -175,6 +201,7 @@ class SessionArchiver:
                     step, baseline, frame_idx,
                     event_type="expression_change",
                     prev_state=self._last_event_state,
+                    kev_result=kev_result,
                 )
         return None
 

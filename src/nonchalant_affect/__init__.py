@@ -7,6 +7,7 @@ from nonchalant_affect.config import (
     FusionConfig,
     PipelineConfig,
     RPPGConfig,
+    SystemOneConfig,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "FusionConfig",
     "PipelineConfig",
     "RPPGConfig",
+    "SystemOneConfig",
 ]

@@ -100,6 +100,19 @@ class FusionConfig:
 
 
 @dataclass(slots=True)
+class SystemOneConfig:
+    """Configuration for Jared Palmer's Kev / TypeSafe System One decision API."""
+
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:8009"
+    model: str = "kev-latest"
+    api_key: str = "local"
+    timeout_s: float = 2.5
+    eval_interval_s: float = 3.0
+    state_window_seconds: float = 5.0
+
+
+@dataclass(slots=True)
 class PipelineConfig:
     """Top-level configuration aggregating all pipeline stages."""
 
@@ -108,3 +121,4 @@ class PipelineConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     fusion: FusionConfig = field(default_factory=FusionConfig)
+    system_one: SystemOneConfig = field(default_factory=SystemOneConfig)

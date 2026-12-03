@@ -15,7 +15,14 @@ import numpy as np
 
 from nonchalant_affect.audio.capture import MicrophoneStreamer, load_wav_mono
 from nonchalant_affect.audio.features import SubtleVocalAnalyzer, VocalMetrics
-from nonchalant_affect.config import PipelineConfig
+from nonchalant_affect.config import PipelineConfig, SystemOneConfig
+from nonchalant_affect.decision.kev_client import (
+    AsyncKevMonitor,
+    KevDecisionClient,
+    KevDecisionResult,
+    format_summary_state,
+    format_window_state,
+)
 from nonchalant_affect.face.action_units import (
     AU_NAMES,
     FacialDynamicsSample,
@@ -344,6 +351,7 @@ def draw_hud_overlay(
     step: FrameStepOutput,
     mic_label: str | None = None,
     gpu_note: str | None = None,
+    kev_result: KevDecisionResult | None = None,
 ) -> np.ndarray:
     """Render ROI outlines, rPPG pulse trace, vocal acoustics, AU deltas, and affect HUD."""
     canvas = frame_bgr.copy()
@@ -455,6 +463,20 @@ def draw_hud_overlay(
     if gpu_note:
         y += 17
         cv2.putText(canvas, gpu_note[:44], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (130, 240, 220), 1)
+
+    if kev_result is not None:
+        y += 17
+        if kev_result.ok:
+            st = kev_result.choices.get("affect_state", "--")
+            st_p = kev_result.choice_probs.get("affect_state", {}).get(st, 0.0)
+            p_ten = kev_result.nouls.get("concealed_tension", 0.0)
+            p_brk = kev_result.nouls.get("needs_break_fatigue", 0.0)
+            k_line = f"Kev: {st}({st_p:.2f}) T:{p_ten:.2f} Brk:{p_brk:.2f}"
+            k_col = (140, 245, 255)
+        else:
+            k_line = "Kev: offline (waiting for /v1/systemone)"
+            k_col = (140, 145, 160)
+        cv2.putText(canvas, k_line[:45], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.38, k_col, 1)
 
     y += 20
     cv2.putText(canvas, "Top Subtle AUs (z vs baseline):", (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (170, 220, 255), 1)
@@ -653,6 +675,11 @@ def run_live_monitor(
     session_dir: str | Path | None = None,
     fusion_ckpt: str | Path | None = None,
     lock_exposure: bool = False,
+    kev_enabled: bool = False,
+    kev_url: str = "http://127.0.0.1:8009",
+    kev_model: str = "kev-latest",
+    kev_api_key: str = "local",
+    kev_interval_s: float = 3.0,
 ) -> None:
     """Launch live webcam/video monitor with photo-linked archiving & optional GPU fusion."""
     from nonchalant_affect.apps.session_archive import SessionArchiver, format_summary_text
@@ -719,6 +746,19 @@ def run_live_monitor(
     latest_face_visible: bool = False
     latest_session: Optional[AffectPipelineSession] = None
 
+    kev_cfg = SystemOneConfig(
+        enabled=kev_enabled,
+        base_url=kev_url,
+        model=kev_model,
+        api_key=kev_api_key,
+        eval_interval_s=float(kev_interval_s),
+    )
+    kev_worker: Optional[AsyncKevMonitor] = AsyncKevMonitor(kev_cfg) if kev_enabled else None
+    if kev_worker is not None:
+        kev_worker.start()
+    kev_est_ring: Deque[AffectEstimate] = deque()
+    latest_kev: Optional[KevDecisionResult] = None
+
     try:
         with FacialDetector(model_path=model_path, backend=backend, running_mode="VIDEO") as det:
             session = AffectPipelineSession(config=cfg, detector=det)
@@ -743,6 +783,25 @@ def run_live_monitor(
                 step = session.step_frame(frame_rgb, ts, vocal=latest_vocal)
                 latest_lip_motion = step.face_dynamics.lip_motion
                 latest_face_visible = step.face_obs.detected and not step.roi.occluded
+
+                if kev_worker is not None:
+                    kev_est_ring.append(step.estimate)
+                    while kev_est_ring and (ts - kev_est_ring[0].timestamp) > kev_cfg.state_window_seconds:
+                        kev_est_ring.popleft()
+                    if step.is_calibrated:
+                        state_txt = format_window_state(
+                            list(kev_est_ring),
+                            session.baseline,
+                            perclos=step.face_dynamics.perclos,
+                            avg_blink_duration_ms=step.face_dynamics.avg_blink_duration_ms,
+                            yawn_active=step.face_dynamics.yawn_active,
+                            blink_rate_per_min=step.face_dynamics.blink_rate_per_min,
+                            snr_db=(step.hrv.snr_db if step.hrv is not None else None),
+                            jitter_pct=(step.vocal.jitter_pct if step.vocal is not None else None),
+                            pause_ratio=(step.vocal.pause_ratio if step.vocal is not None else 0.0),
+                        )
+                        kev_worker.submit_if_due(ts, state_txt)
+                    latest_kev = kev_worker.latest()
 
                 if gpu_model is not None and gpu_device is not None:
                     vf, pf, af = step_to_feature_vectors(step, session.baseline)
@@ -790,6 +849,16 @@ def run_live_monitor(
                                 "rmssd_ms": est.rmssd_ms,
                                 "top_au_zscores": est.top_au_zscores,
                                 "cues": list(est.evidence_cues),
+                                "kev": (
+                                    {
+                                        "ok": latest_kev.ok,
+                                        "nouls": latest_kev.nouls,
+                                        "choices": latest_kev.choices,
+                                        "scores": latest_kev.scores,
+                                    }
+                                    if latest_kev is not None
+                                    else None
+                                ),
                             }
                         )
                         + "\n"
@@ -802,6 +871,7 @@ def run_live_monitor(
                         step,
                         mic_label=(mic.device_name if mic is not None else None),
                         gpu_note=gpu_note,
+                        kev_result=latest_kev,
                     )
                     if magnifier is not None:
                         mag_rgb = magnifier.process_frame(frame_rgb)
@@ -823,10 +893,13 @@ def run_live_monitor(
                         baseline=session.baseline,
                         frame_idx=frame_idx,
                         manual_marker=manual_marker,
+                        kev_result=latest_kev,
                     )
 
                 frame_idx += 1
     finally:
+        if kev_worker is not None:
+            kev_worker.stop()
         if mic is not None:
             mic.stop()
         cap.release()
@@ -837,3 +910,21 @@ def run_live_monitor(
         if archiver is not None and latest_session is not None:
             summary = archiver.finalize(latest_session.baseline)
             print(format_summary_text(summary))
+            if kev_enabled:
+                kev_final = KevDecisionClient(kev_cfg).decide(format_summary_state(summary))
+                if kev_final.ok:
+                    (archiver.session_dir / "kev_summary.json").write_text(
+                        json.dumps(
+                            {
+                                "model": kev_final.model,
+                                "nouls": kev_final.nouls,
+                                "choices": kev_final.choices,
+                                "choice_probs": kev_final.choice_probs,
+                                "scores": kev_final.scores,
+                                "latency_ms": round(kev_final.latency_ms, 2),
+                            },
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                    print("Kev Summary Decision:", json.dumps(kev_final.nouls | kev_final.choices, indent=2))
