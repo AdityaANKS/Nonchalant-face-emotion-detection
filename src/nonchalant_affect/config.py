@@ -75,6 +75,8 @@ class AudioConfig:
     f0_min_hz: float = 75.0
     f0_max_hz: float = 400.0
     voice_calibration_seconds: float = 4.0
+    n_mfcc: int = 13
+    n_mels: int = 26
 
 
 @dataclass(slots=True)
@@ -100,6 +102,26 @@ class FusionConfig:
 
 
 @dataclass(slots=True)
+class DeepFaceConfig:
+    """Configuration for DeepFace demographics (Age/Gender), MiniFASNet liveness, & identity profiles."""
+
+    enabled: bool = True
+    enable_age_gender: bool = True
+    enable_antispoof: bool = True
+    enable_recognition: bool = True
+    recognition_model: str = "GhostFaceNet"
+    detector_fallback: str = "yunet"
+    expand_percentage: int = 12
+    demography_interval_s: float = 4.0
+    antispoof_interval_s: float = 0.8
+    recognition_interval_s: float = 3.0
+    profiles_path: str = "data/subject_profiles.json"
+    auto_load_baseline: bool = True
+    recognition_threshold: float = 0.55
+    device: str = "auto"
+
+
+@dataclass(slots=True)
 class SystemOneConfig:
     """Configuration for Jared Palmer's Kev / TypeSafe System One decision API."""
 
@@ -121,4 +143,5 @@ class PipelineConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     fusion: FusionConfig = field(default_factory=FusionConfig)
+    deepface: DeepFaceConfig = field(default_factory=DeepFaceConfig)
     system_one: SystemOneConfig = field(default_factory=SystemOneConfig)

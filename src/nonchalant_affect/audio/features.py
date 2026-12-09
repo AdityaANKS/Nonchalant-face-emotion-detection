@@ -3,12 +3,50 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Deque, List, Tuple
 
 import numpy as np
+from scipy.fft import dct
 
 from nonchalant_affect.config import AudioConfig
+
+
+def _hz_to_mel(hz: float) -> float:
+    return float(2595.0 * np.log10(1.0 + hz / 700.0))
+
+
+def _mel_to_hz(mel: np.ndarray) -> np.ndarray:
+    return 700.0 * (10.0 ** (mel / 2595.0) - 1.0)
+
+
+def build_mel_filterbank(
+    sample_rate: int,
+    n_fft: int,
+    n_mels: int = 26,
+    fmin: float = 80.0,
+    fmax: float | None = None,
+) -> np.ndarray:
+    """Build triangular Mel filterbank matrix ``(n_mels, n_fft // 2 + 1)``."""
+    nyquist = sample_rate * 0.5
+    hi = min(nyquist, fmax if fmax is not None else nyquist)
+    mel_pts = np.linspace(_hz_to_mel(fmin), _hz_to_mel(hi), n_mels + 2)
+    hz_pts = _mel_to_hz(mel_pts)
+    bins = np.floor((n_fft + 1) * hz_pts / sample_rate).astype(int)
+    n_bins = n_fft // 2 + 1
+    fbank = np.zeros((n_mels, n_bins), dtype=np.float64)
+
+    for m in range(1, n_mels + 1):
+        left = int(np.clip(bins[m - 1], 0, n_bins - 1))
+        center = int(np.clip(bins[m], 0, n_bins - 1))
+        right = int(np.clip(bins[m + 1], 0, n_bins - 1))
+        if center > left:
+            for k in range(left, center):
+                fbank[m - 1, k] = (k - left) / float(center - left)
+        if right > center:
+            for k in range(center, right):
+                fbank[m - 1, k] = (right - k) / float(right - center)
+    return fbank
 
 
 @dataclass(slots=True)
@@ -32,6 +70,9 @@ class VocalMetrics:
     spectral_centroid_hz: float
     spectral_flux: float
     vocal_tension_score: float
+    mfcc: Tuple[float, ...] = field(default_factory=tuple)
+    mfcc_delta_norm: float = 0.0
+    spectral_tilt_db: float | None = None
 
 
 class SubtleVocalAnalyzer:
@@ -47,6 +88,7 @@ class SubtleVocalAnalyzer:
         self._lip_active_until: float = -1e9
         self._noise_floor_rms: float = self.cfg.vad_rms_threshold * 0.45
         self._last_timestamp: float = 0.0
+        self._mel_cache: Tuple[int, int, np.ndarray] | None = None
 
     def reset(self) -> None:
         """Clear audio ring buffer, noise floor, and pitch history."""
@@ -185,9 +227,27 @@ class SubtleVocalAnalyzer:
         hnr_vals: List[float] = []
         centroids: List[float] = []
         flux_vals: List[float] = []
+        mfcc_frames: List[np.ndarray] = []
+        tilt_vals: List[float] = []
 
         freqs = np.fft.rfftfreq(frame_len, d=1.0 / sr)
         hann = np.hanning(frame_len)
+        low_band = (freqs >= 100.0) & (freqs < 1000.0)
+        high_band = (freqs >= 1000.0) & (freqs <= min(4000.0, sr * 0.48))
+
+        if (
+            self._mel_cache is None
+            or self._mel_cache[0] != sr
+            or self._mel_cache[1] != frame_len
+        ):
+            fbank = build_mel_filterbank(
+                sample_rate=sr,
+                n_fft=frame_len,
+                n_mels=self.cfg.n_mels,
+            )
+            self._mel_cache = (sr, frame_len, fbank)
+        else:
+            fbank = self._mel_cache[2]
 
         for start in range(0, len(buf) - frame_len + 1, hop_len):
             fr = buf[start : start + frame_len]
@@ -203,6 +263,15 @@ class SubtleVocalAnalyzer:
                 mag_sum = float(np.sum(mag))
                 if mag_sum > 1e-8:
                     centroids.append(float(np.sum(freqs * mag) / mag_sum))
+                    pwr = mag**2
+                    mel_e = np.dot(fbank, pwr)
+                    log_mel = np.log(np.maximum(mel_e, 1e-10))
+                    coeffs = dct(log_mel, type=2, norm="ortho")[: self.cfg.n_mfcc]
+                    mfcc_frames.append(coeffs)
+
+                    e_low = float(np.sum(pwr[low_band])) + 1e-10
+                    e_high = float(np.sum(pwr[high_band])) + 1e-10
+                    tilt_vals.append(float(10.0 * np.log10(e_high / e_low)))
                 if self._prev_mag is not None and len(self._prev_mag) == len(mag):
                     flux_vals.append(float(np.sqrt(np.mean((mag - self._prev_mag) ** 2))))
                 self._prev_mag = mag
@@ -272,11 +341,33 @@ class SubtleVocalAnalyzer:
         centroid_hz = float(np.mean(centroids)) if centroids else 0.0
         flux = float(np.mean(flux_vals)) if flux_vals else 0.0
 
+        mfcc_tuple: Tuple[float, ...] = ()
+        mfcc_delta_norm = 0.0
+        if mfcc_frames:
+            mfcc_mat = np.stack(mfcc_frames, axis=0)
+            mfcc_tuple = tuple(round(float(v), 5) for v in np.mean(mfcc_mat, axis=0))
+            if len(mfcc_mat) >= 2:
+                diffs = np.diff(mfcc_mat, axis=0)
+                mfcc_delta_norm = float(np.clip(np.mean(np.linalg.norm(diffs, axis=1)) / 8.0, 0.0, 1.0))
+
+        spectral_tilt_db = float(np.median(tilt_vals)) if tilt_vals else None
+
         jitter_term = float(np.clip((jitter_pct - 1.2) / 3.5, 0.0, 1.0)) if jitter_pct is not None else 0.0
         hnr_term = float(np.clip((12.0 - hnr_db) / 10.0, 0.0, 1.0)) if hnr_db is not None else 0.0
         pause_term = float(np.clip((pause_ratio - 0.35) / 0.45, 0.0, 1.0)) if is_self_speech else 0.0
+        tilt_term = (
+            float(np.clip((spectral_tilt_db + 8.0) / 16.0, 0.0, 1.0))
+            if (is_self_speech and spectral_tilt_db is not None)
+            else 0.0
+        )
         vocal_tension = (
-            float(np.clip(0.45 * jitter_term + 0.30 * hnr_term + 0.25 * pause_term, 0.0, 1.0))
+            float(
+                np.clip(
+                    0.42 * jitter_term + 0.25 * hnr_term + 0.23 * pause_term + 0.10 * tilt_term,
+                    0.0,
+                    1.0,
+                )
+            )
             if is_self_speech
             else 0.0
         )
@@ -299,4 +390,7 @@ class SubtleVocalAnalyzer:
             spectral_centroid_hz=centroid_hz,
             spectral_flux=flux,
             vocal_tension_score=vocal_tension,
+            mfcc=mfcc_tuple,
+            mfcc_delta_norm=mfcc_delta_norm,
+            spectral_tilt_db=spectral_tilt_db,
         )

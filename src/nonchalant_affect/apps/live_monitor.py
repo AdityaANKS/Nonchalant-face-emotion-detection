@@ -15,7 +15,7 @@ import numpy as np
 
 from nonchalant_affect.audio.capture import MicrophoneStreamer, load_wav_mono
 from nonchalant_affect.audio.features import SubtleVocalAnalyzer, VocalMetrics
-from nonchalant_affect.config import PipelineConfig, SystemOneConfig
+from nonchalant_affect.config import DeepFaceConfig, PipelineConfig, SystemOneConfig
 from nonchalant_affect.decision.kev_client import (
     AsyncKevMonitor,
     KevDecisionClient,
@@ -28,10 +28,16 @@ from nonchalant_affect.face.action_units import (
     FacialDynamicsSample,
     SubtleFacialTracker,
 )
+from nonchalant_affect.face.deepface_engine import (
+    AsyncDeepFaceMonitor,
+    DeepFaceAnalysisResult,
+    DeepFaceAnalyzer,
+)
 from nonchalant_affect.face.landmarker import FaceObservation, FacialDetector
 from nonchalant_affect.face.magnification import TemporalMotionMagnifier
 from nonchalant_affect.fusion.baseline import BaselineCalibrator, SubjectBaseline
 from nonchalant_affect.fusion.inference import AffectEstimate, MultimodalAffectFuser
+from nonchalant_affect.fusion.profiles import SubjectProfileStore
 from nonchalant_affect.rppg.hrv import HRVMetrics, extract_hrv_metrics
 from nonchalant_affect.rppg.roi import ROISample, combine_weighted_roi_rgb, extract_facial_rois
 from nonchalant_affect.rppg.signal import PulseWaveResult, compute_pulse_wave
@@ -51,6 +57,7 @@ class FrameStepOutput:
     estimate: AffectEstimate
     calibration_progress: float
     is_calibrated: bool
+    deepface: Optional[DeepFaceAnalysisResult] = None
 
 
 class AffectPipelineSession:
@@ -102,6 +109,19 @@ class AffectPipelineSession:
         self._last_valid_hr_t = None
         self._incoherent_streak = 0
         self._liveness_hist.clear()
+
+    def load_saved_baseline(
+        self,
+        saved: SubjectBaseline,
+        profile_id: str | None = None,
+    ) -> None:
+        """Restore a persisted user SubjectBaseline immediately (skipping 20s wait)."""
+        restored = SubjectBaseline.from_dict(saved.to_dict())
+        restored.calibrated = True
+        if profile_id is not None:
+            restored.profile_id = profile_id
+        self.baseline = restored
+        self.fuser.reset()
 
     def _trim_rppg_buffers(self, now: float) -> None:
         max_len_s = max(self.cfg.rppg.hrv_window_seconds, self.cfg.rppg.window_seconds)
@@ -158,6 +178,7 @@ class AffectPipelineSession:
         timestamp_s: float,
         face_obs: FaceObservation | None = None,
         vocal: VocalMetrics | None = None,
+        deepface: DeepFaceAnalysisResult | None = None,
     ) -> FrameStepOutput:
         """Process one RGB frame (+ optional VocalMetrics) and update trimodal state."""
         if face_obs is None:
@@ -307,6 +328,14 @@ class AffectPipelineSession:
 
         self.calibrator.add_vocal_sample(vocal, self.baseline)
 
+        if deepface is not None and deepface.ready:
+            if deepface.age is not None:
+                self.baseline.age_estimate = deepface.age
+            if deepface.gender is not None:
+                self.baseline.gender_label = deepface.gender
+            if deepface.matched_profile_id is not None:
+                self.baseline.profile_id = deepface.matched_profile_id
+
         estimate = self.fuser.update(
             face_dyn,
             self._latest_hrv,
@@ -319,6 +348,15 @@ class AffectPipelineSession:
             glare_detected=roi.glare_detected,
             spoof_suspected=flicker_blocked,
             spoof_reason=("screen_or_lamp_flicker" if flicker_blocked else ""),
+            deepface_age=(deepface.age if deepface is not None else None),
+            deepface_gender=(deepface.gender if deepface is not None else None),
+            deepface_gender_conf=(deepface.gender_confidence if deepface is not None else None),
+            antispoof_is_real=(deepface.antispoof_is_real if deepface is not None else None),
+            antispoof_score=(deepface.antispoof_score if deepface is not None else None),
+            profile_id=(
+                (deepface.matched_profile_id if deepface is not None else None)
+                or self.baseline.profile_id
+            ),
         )
 
         if (
@@ -343,6 +381,7 @@ class AffectPipelineSession:
             estimate=estimate,
             calibration_progress=1.0 if self.baseline.calibrated else self.calibrator.progress(timestamp_s),
             is_calibrated=self.baseline.calibrated,
+            deepface=deepface,
         )
 
 
@@ -366,9 +405,9 @@ def draw_hud_overlay(
         if len(poly) >= 3:
             cv2.polylines(canvas, [poly], True, roi_colors.get(name, (200, 200, 200)), 1)
 
-    panel_w = min(410, max(310, w // 3 + 45))
+    panel_w = min(430, max(320, w // 3 + 55))
     overlay = canvas.copy()
-    cv2.rectangle(overlay, (10, 10), (panel_w, min(h - 10, 465)), (20, 22, 28), -1)
+    cv2.rectangle(overlay, (10, 10), (panel_w, min(h - 10, 565)), (20, 22, 28), -1)
     cv2.addWeighted(overlay, 0.74, canvas, 0.26, 0.0, canvas)
 
     est = step.estimate
@@ -460,6 +499,39 @@ def draw_hud_overlay(
         1,
     )
 
+    if est.state_probabilities:
+        y += 17
+        top2 = sorted(est.state_probabilities.items(), key=lambda kv: kv[1], reverse=True)[:2]
+        p_txt = " | ".join(f"{k.replace('_', ' ')} {v*100:.0f}%" for k, v in top2)
+        cv2.putText(canvas, f"Prob: {p_txt}"[:48], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.37, (175, 225, 245), 1)
+
+    if step.deepface is not None or est.age_estimate is not None or est.gender_label is not None:
+        y += 17
+        if est.gender_label or est.age_estimate is not None:
+            g_str = f"{est.gender_label} ({(est.gender_confidence or 0)*100:.0f}%)" if est.gender_label else "Gender --"
+            a_str = f"Age ~{est.age_estimate:.0f}" if est.age_estimate is not None else "Age --"
+            id_str = est.profile_id or "new"
+            demo_line = f"Demo: {g_str} | {a_str} | ID:{id_str}"
+            d_col = (225, 215, 255)
+        elif step.deepface is not None and step.deepface.error:
+            demo_line = f"DeepFace: {step.deepface.error[:36]}"
+            d_col = (140, 165, 200)
+        else:
+            demo_line = "DeepFace: warming GPU models..."
+            d_col = (170, 185, 200)
+        cv2.putText(canvas, demo_line[:48], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.37, d_col, 1)
+
+        if est.antispoof_is_real is not None:
+            y += 16
+            dev_tag = step.deepface.device if step.deepface is not None else "gpu"
+            if est.antispoof_is_real:
+                lv_line = f"Liveness: REAL ({est.antispoof_score or 0.0:.2f}) [{dev_tag}]"
+                lv_col = (120, 235, 165)
+            else:
+                lv_line = f"Liveness: SPOOF ALERT ({est.antispoof_score or 0.0:.2f}) [{dev_tag}]"
+                lv_col = (60, 110, 255)
+            cv2.putText(canvas, lv_line[:48], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.37, lv_col, 1)
+
     if gpu_note:
         y += 17
         cv2.putText(canvas, gpu_note[:44], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (130, 240, 220), 1)
@@ -510,7 +582,7 @@ def draw_hud_overlay(
 
 def _vocal_to_feature_vec(vocal: Optional[VocalMetrics], baseline: SubjectBaseline) -> np.ndarray:
     if vocal is None:
-        return np.zeros(6, dtype=np.float32)
+        return np.zeros(10, dtype=np.float32)
     speech_active = 1.0 if vocal.is_self_speech else 0.0
     if vocal.pitch_hz is not None and baseline.pitch_hz_mean is not None and baseline.pitch_hz_mean > 20.0:
         pitch_st = float(np.clip(12.0 * math.log2(max(vocal.pitch_hz, 20.0) / baseline.pitch_hz_mean) / 4.0, -1.0, 1.0))
@@ -519,8 +591,49 @@ def _vocal_to_feature_vec(vocal: Optional[VocalMetrics], baseline: SubjectBaseli
     jitter_norm = float(np.clip((vocal.jitter_pct or 0.0) / 5.0, 0.0, 1.0))
     shimmer_norm = float(np.clip((vocal.shimmer_pct or 0.0) / 10.0, 0.0, 1.0))
     hnr_norm = float(np.clip((vocal.hnr_db or 12.0) / 25.0, 0.0, 1.0))
+
+    mfcc_dev_norm = 0.0
+    if vocal.mfcc and baseline.mfcc_mean is not None and baseline.mfcc_std is not None:
+        cur_m = np.asarray(vocal.mfcc[: len(baseline.mfcc_mean)], dtype=np.float64)
+        base_m = baseline.mfcc_mean[: len(cur_m)]
+        std_m = np.maximum(baseline.mfcc_std[: len(cur_m)], 1.5)
+        if len(cur_m) > 0:
+            mfcc_dev_norm = float(np.clip(np.mean(np.abs(cur_m - base_m) / std_m) / 3.0, 0.0, 1.0))
+
+    mfcc_delta_norm = float(np.clip(getattr(vocal, "mfcc_delta_norm", 0.0), 0.0, 1.0))
+    tilt_db = getattr(vocal, "spectral_tilt_db", None)
+    if tilt_db is not None and baseline.spectral_tilt_db_mean is not None:
+        spectral_tilt_norm = float(np.clip((tilt_db - baseline.spectral_tilt_db_mean) / 10.0, -1.0, 1.0))
+    elif tilt_db is not None:
+        spectral_tilt_norm = float(np.clip((tilt_db + 12.0) / 16.0, -1.0, 1.0))
+    else:
+        spectral_tilt_norm = 0.0
+
+    if vocal.spectral_centroid_hz > 10.0 and baseline.spectral_centroid_mean is not None:
+        centroid_dev = float(
+            np.clip(
+                (vocal.spectral_centroid_hz - baseline.spectral_centroid_mean)
+                / max(baseline.spectral_centroid_mean * 0.45, 200.0),
+                -1.0,
+                1.0,
+            )
+        )
+    else:
+        centroid_dev = float(np.clip(vocal.spectral_centroid_hz / 4000.0, 0.0, 1.0))
+
     return np.array(
-        [speech_active, pitch_st, jitter_norm, shimmer_norm, hnr_norm, float(vocal.pause_ratio)],
+        [
+            speech_active,
+            pitch_st,
+            jitter_norm,
+            shimmer_norm,
+            hnr_norm,
+            float(vocal.pause_ratio),
+            mfcc_dev_norm,
+            mfcc_delta_norm,
+            spectral_tilt_norm,
+            centroid_dev,
+        ],
         dtype=np.float32,
     )
 
@@ -529,7 +642,7 @@ def step_to_feature_vectors(
     step: FrameStepOutput,
     baseline: SubjectBaseline,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Convert a ``FrameStepOutput`` into aligned ``(visual[20], phys[6], audio[6])`` vectors."""
+    """Convert a ``FrameStepOutput`` into aligned ``(visual[20], phys[6], audio[10])`` vectors."""
     z_au = baseline.au_z_scores(step.face_dynamics.au_vector)
     vis_feat = np.concatenate(
         [
@@ -650,7 +763,7 @@ def extract_video_to_feature_arrays(
             np.empty(0, dtype=np.float64),
             np.empty((0, len(AU_NAMES) + 3), dtype=np.float32),
             np.empty((0, 6), dtype=np.float32),
-            np.empty((0, 6), dtype=np.float32),
+            np.empty((0, 10), dtype=np.float32),
         )
     return (
         np.asarray(timestamps, dtype=np.float64),
@@ -680,8 +793,16 @@ def run_live_monitor(
     kev_model: str = "kev-latest",
     kev_api_key: str = "local",
     kev_interval_s: float = 3.0,
+    deepface_enabled: bool = True,
+    deepface_age_gender: bool = True,
+    deepface_antispoof: bool = True,
+    deepface_recognition: bool = True,
+    deepface_device: str = "auto",
+    profile_db_path: str | Path = "data/subject_profiles.json",
+    profile_name: str | None = None,
+    auto_load_profile: bool = True,
 ) -> None:
-    """Launch live webcam/video monitor with photo-linked archiving & optional GPU fusion."""
+    """Launch live webcam/video monitor with zero-photo archiving, DeepFace, & optional GPU fusion."""
     from nonchalant_affect.apps.session_archive import SessionArchiver, format_summary_text
 
     cfg = PipelineConfig()
@@ -759,6 +880,34 @@ def run_live_monitor(
     kev_est_ring: Deque[AffectEstimate] = deque()
     latest_kev: Optional[KevDecisionResult] = None
 
+    df_cfg = DeepFaceConfig(
+        enabled=bool(deepface_enabled),
+        enable_age_gender=bool(deepface_age_gender),
+        enable_antispoof=bool(deepface_antispoof),
+        enable_recognition=bool(deepface_recognition),
+        profiles_path=str(profile_db_path),
+        auto_load_baseline=bool(auto_load_profile),
+        device=deepface_device,
+    )
+    profile_store: Optional[SubjectProfileStore] = (
+        SubjectProfileStore(df_cfg.profiles_path)
+        if (df_cfg.enabled and df_cfg.enable_recognition)
+        else None
+    )
+    deepface_worker: Optional[AsyncDeepFaceMonitor] = (
+        AsyncDeepFaceMonitor(
+            DeepFaceAnalyzer(df_cfg, profile_store=profile_store),
+            config=df_cfg,
+        )
+        if df_cfg.enabled
+        else None
+    )
+    if deepface_worker is not None:
+        deepface_worker.start()
+    latest_df: Optional[DeepFaceAnalysisResult] = None
+    profile_loaded = False
+    profile_saved = False
+
     try:
         with FacialDetector(model_path=model_path, backend=backend, running_mode="VIDEO") as det:
             session = AffectPipelineSession(config=cfg, detector=det)
@@ -780,9 +929,53 @@ def run_live_monitor(
                         lip_motion_threshold=cfg.face.lip_motion_threshold,
                     )
 
-                step = session.step_frame(frame_rgb, ts, vocal=latest_vocal)
+                if deepface_worker is not None:
+                    latest_df = deepface_worker.latest()
+                    if (
+                        not profile_loaded
+                        and auto_load_profile
+                        and not session.baseline.calibrated
+                        and latest_df is not None
+                        and latest_df.matched_profile_id is not None
+                        and profile_store is not None
+                    ):
+                        prof = next(
+                            (p for p in profile_store.list_profiles() if p.profile_id == latest_df.matched_profile_id),
+                            None,
+                        )
+                        if prof is not None and prof.baseline.calibrated:
+                            session.load_saved_baseline(prof.baseline, profile_id=prof.profile_id)
+                            profile_loaded = True
+
+                step = session.step_frame(frame_rgb, ts, vocal=latest_vocal, deepface=latest_df)
                 latest_lip_motion = step.face_dynamics.lip_motion
                 latest_face_visible = step.face_obs.detected and not step.roi.occluded
+
+                if deepface_worker is not None and step.face_obs.detected and step.face_obs.bbox_xywh is not None:
+                    deepface_worker.submit_frame(
+                        ts,
+                        frame_rgb,
+                        landmarks_xy=step.face_obs.landmarks_xy,
+                        bbox_xywh=step.face_obs.bbox_xywh,
+                    )
+                    if (
+                        session.baseline.calibrated
+                        and not profile_saved
+                        and latest_df is not None
+                        and latest_df.embedding is not None
+                        and profile_store is not None
+                    ):
+                        prof = profile_store.upsert(
+                            embedding=latest_df.embedding,
+                            baseline=session.baseline,
+                            profile_id=profile_name or latest_df.matched_profile_id,
+                            model_name=df_cfg.recognition_model,
+                            age_estimate=latest_df.age,
+                            gender_label=latest_df.gender,
+                            threshold=df_cfg.recognition_threshold,
+                        )
+                        session.baseline.profile_id = prof.profile_id
+                        profile_saved = True
 
                 if kev_worker is not None:
                     kev_est_ring.append(step.estimate)
@@ -799,6 +992,8 @@ def run_live_monitor(
                             snr_db=(step.hrv.snr_db if step.hrv is not None else None),
                             jitter_pct=(step.vocal.jitter_pct if step.vocal is not None else None),
                             pause_ratio=(step.vocal.pause_ratio if step.vocal is not None else 0.0),
+                            spectral_tilt_db=(step.vocal.spectral_tilt_db if step.vocal is not None else None),
+                            mfcc_delta_norm=(step.vocal.mfcc_delta_norm if step.vocal is not None else 0.0),
                         )
                         kev_worker.submit_if_due(ts, state_txt)
                     latest_kev = kev_worker.latest()
@@ -848,6 +1043,12 @@ def run_live_monitor(
                                 "hr_delta_bpm": est.hr_delta_bpm,
                                 "rmssd_ms": est.rmssd_ms,
                                 "top_au_zscores": est.top_au_zscores,
+                                "state_probabilities": est.state_probabilities,
+                                "age_estimate": est.age_estimate,
+                                "gender": est.gender_label,
+                                "antispoof_is_real": est.antispoof_is_real,
+                                "antispoof_score": est.antispoof_score,
+                                "profile_id": est.profile_id,
                                 "cues": list(est.evidence_cues),
                                 "kev": (
                                     {
@@ -898,6 +1099,25 @@ def run_live_monitor(
 
                 frame_idx += 1
     finally:
+        if deepface_worker is not None:
+            latest_df = deepface_worker.latest() or latest_df
+            deepface_worker.stop()
+        if (
+            profile_store is not None
+            and latest_session is not None
+            and latest_session.baseline.calibrated
+            and latest_df is not None
+            and latest_df.embedding is not None
+        ):
+            profile_store.upsert(
+                embedding=latest_df.embedding,
+                baseline=latest_session.baseline,
+                profile_id=profile_name or latest_session.baseline.profile_id or latest_df.matched_profile_id,
+                model_name=df_cfg.recognition_model,
+                age_estimate=latest_df.age,
+                gender_label=latest_df.gender,
+                threshold=df_cfg.recognition_threshold,
+            )
         if kev_worker is not None:
             kev_worker.stop()
         if mic is not None:

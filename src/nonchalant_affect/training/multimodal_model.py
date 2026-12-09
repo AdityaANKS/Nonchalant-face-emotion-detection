@@ -46,6 +46,38 @@ class SequenceContextEncoder(nn.Module):
         return out
 
 
+class AudioConv1DEncoder(nn.Module):
+    """Multi-scale Conv1D + GRU encoder over MFCC, pitch, jitter, and spectral-tilt dynamics."""
+
+    def __init__(
+        self,
+        input_dim: int = AUDIO_FEATURE_DIM,
+        embed_dim: int = 64,
+        num_layers: int = 1,
+    ) -> None:
+        super().__init__()
+        self.conv_fast = nn.Conv1d(input_dim, embed_dim, kernel_size=3, padding=1)
+        self.conv_phrase = nn.Conv1d(embed_dim, embed_dim, kernel_size=5, padding=2)
+        self.norm = nn.LayerNorm(embed_dim)
+        self.dropout = nn.Dropout(0.1)
+        self.gru = nn.GRU(
+            input_size=embed_dim,
+            hidden_size=embed_dim,
+            num_layers=num_layers,
+            batch_first=True,
+        )
+
+    def forward(self, seq: torch.Tensor) -> torch.Tensor:
+        # seq: (B, T, D) -> temporal Conv1D -> (B, T, E)
+        x = seq.transpose(1, 2)
+        h = F.gelu(self.conv_fast(x))
+        h = h + F.gelu(self.conv_phrase(h))
+        h = self.norm(h.transpose(1, 2))
+        h = self.dropout(h)
+        out, _ = self.gru(h)
+        return out
+
+
 # Backward-compatible alias
 PhysiologicalEncoder = SequenceContextEncoder
 
@@ -64,7 +96,7 @@ class NonchalantMultimodalNet(nn.Module):
         super().__init__()
         self.visual_encoder = VisualMicroEncoder(input_dim=visual_dim, embed_dim=embed_dim)
         self.phys_encoder = SequenceContextEncoder(input_dim=phys_dim, embed_dim=embed_dim)
-        self.audio_encoder = SequenceContextEncoder(input_dim=audio_dim, embed_dim=embed_dim)
+        self.audio_encoder = AudioConv1DEncoder(input_dim=audio_dim, embed_dim=embed_dim)
 
         # Visual queries attend jointly over physiological + vocal context tokens
         self.cross_attn = nn.MultiheadAttention(

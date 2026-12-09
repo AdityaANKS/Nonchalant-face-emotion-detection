@@ -47,6 +47,13 @@ class AffectEstimate:
     spoof_reason: str = ""
     tongue_activity: float = 0.0
     evidence_cues: Tuple[str, ...] = field(default_factory=tuple)
+    state_probabilities: Dict[str, float] = field(default_factory=dict)
+    age_estimate: float | None = None
+    gender_label: str | None = None
+    gender_confidence: float | None = None
+    antispoof_is_real: bool | None = None
+    antispoof_score: float | None = None
+    profile_id: str | None = None
 
 
 class MultimodalAffectFuser:
@@ -92,8 +99,23 @@ class MultimodalAffectFuser:
         glare_detected: bool = False,
         spoof_suspected: bool = False,
         spoof_reason: str = "",
+        deepface_age: float | None = None,
+        deepface_gender: str | None = None,
+        deepface_gender_conf: float | None = None,
+        antispoof_is_real: bool | None = None,
+        antispoof_score: float | None = None,
+        profile_id: str | None = None,
     ) -> AffectEstimate:
         """Produce an interpretable trimodal affect state at ``face.timestamp``."""
+        # Escalate to spoof warning only on high-confidence MiniFASNet presentation attack
+        fasnet_attack = bool(
+            antispoof_is_real is False
+            and antispoof_score is not None
+            and antispoof_score >= 0.75
+        )
+        if fasnet_attack:
+            spoof_suspected = True
+            spoof_reason = spoof_reason or "fasnet_presentation_attack"
         # Normalize asymmetry & gaze relative to subject's own natural resting offsets
         asym_delta = max(
             0.0,
@@ -214,6 +236,25 @@ class MultimodalAffectFuser:
                 hnr_drop = baseline.hnr_db_mean - active_vocal.hnr_db
                 tension_terms.append(float(np.clip(hnr_drop / 5.0, 0.0, 1.0)))
 
+            if (
+                active_vocal.mfcc
+                and baseline.mfcc_mean is not None
+                and baseline.mfcc_std is not None
+            ):
+                cur_m = np.asarray(active_vocal.mfcc[: len(baseline.mfcc_mean)], dtype=np.float64)
+                base_m = baseline.mfcc_mean[: len(cur_m)]
+                std_m = np.maximum(baseline.mfcc_std[: len(cur_m)], 1.5)
+                if len(cur_m) > 0:
+                    mfcc_z = float(np.mean(np.abs(cur_m - base_m) / std_m))
+                    tension_terms.append(float(np.clip((mfcc_z - 0.8) / 2.2, 0.0, 1.0)))
+
+            if (
+                active_vocal.spectral_tilt_db is not None
+                and baseline.spectral_tilt_db_mean is not None
+            ):
+                tilt_shift = active_vocal.spectral_tilt_db - baseline.spectral_tilt_db_mean
+                tension_terms.append(float(np.clip(tilt_shift / 7.0, 0.0, 1.0)))
+
             pause_load = float(np.clip((active_vocal.pause_ratio - 0.35) / 0.45, 0.0, 1.0))
             tension_terms.append(pause_load)
             vocal_tension = float(np.clip(np.mean(tension_terms), 0.0, 1.0))
@@ -331,11 +372,16 @@ class MultimodalAffectFuser:
             motion_penalty = float(np.clip(1.0 - face.head_motion * 12.0, 0.2, 1.0))
             calib_factor = 1.0 if baseline.calibrated else 0.6
             glare_penalty = 0.8 if glare_detected else 1.0
-            confidence = float(np.clip(snr_conf * motion_penalty * calib_factor * glare_penalty, 0.05, 1.0))
+            spoof_penalty = 0.25 if fasnet_attack else 1.0
+            confidence = float(
+                np.clip(snr_conf * motion_penalty * calib_factor * glare_penalty * spoof_penalty, 0.05, 1.0)
+            )
 
         cues: List[str] = []
         if not face_visible or occluded:
             cues.append("Face hidden / occluded (rPPG paused)")
+        if fasnet_attack:
+            cues.append(f"MiniFASNet liveness alert ({antispoof_score:.2f})")
         if glare_detected:
             cues.append("Lens/highlight glare on ROI")
         if audio_src_label == "surround_voice":
@@ -444,6 +490,35 @@ class MultimodalAffectFuser:
             for i in np.argsort(-np.abs(z_raw))[:5]
         }
 
+        # Calibrated softmax probability distribution over affect states
+        raw_logits = np.array(
+            [
+                max(0.0, 1.6 - 1.5 * arousal_score - 1.4 * suppression_mismatch - 1.2 * sleepiness_score),  # calm_neutral
+                max(0.0, 0.8 * max(0.0, valence_tendency) + 0.55 * min(1.0, positive_subtle / 2.2)),       # subtle_positive
+                max(0.0, 1.5 * cognitive_load - 0.5 * sleepiness_score),                                 # focused_cognitive_load
+                max(0.0, 1.8 * suppression_mismatch + 0.4 * arousal_score - 0.3),                      # suppressed_stress
+                max(0.0, 1.4 * arousal_score + 0.9 * max(0.0, -valence_tendency) - 0.8 * suppression_mismatch),  # unmasked_tension
+                max(0.0, 2.0 * sleepiness_score),                                                        # drowsy_fatigued
+            ],
+            dtype=np.float64,
+        )
+        exps = np.exp((raw_logits - np.max(raw_logits)) * 2.2)
+        probs = exps / max(float(np.sum(exps)), 1e-8)
+        state_probs = {
+            name: round(float(p), 4)
+            for name, p in zip(
+                (
+                    "calm_neutral",
+                    "subtle_positive",
+                    "focused_cognitive_load",
+                    "suppressed_stress",
+                    "unmasked_tension",
+                    "drowsy_fatigued",
+                ),
+                probs,
+            )
+        }
+
         return AffectEstimate(
             timestamp=face.timestamp,
             state_label=state_label,
@@ -469,4 +544,11 @@ class MultimodalAffectFuser:
             spoof_reason=spoof_reason,
             tongue_activity=face.tongue_activity,
             evidence_cues=tuple(cues),
+            state_probabilities=state_probs,
+            age_estimate=deepface_age,
+            gender_label=deepface_gender,
+            gender_confidence=deepface_gender_conf,
+            antispoof_is_real=antispoof_is_real,
+            antispoof_score=antispoof_score,
+            profile_id=profile_id,
         )

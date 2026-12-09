@@ -14,8 +14,11 @@ from nonchalant_affect.apps.collect_session import (
 )
 from nonchalant_affect.apps.live_monitor import run_live_monitor
 from nonchalant_affect.apps.session_archive import format_summary_text, summarize_saved_session
-from nonchalant_affect.config import SystemOneConfig
+from nonchalant_affect.config import DeepFaceConfig, SystemOneConfig
 from nonchalant_affect.decision.kev_client import KevDecisionClient, format_summary_state
+from nonchalant_affect.face.deepface_engine import DeepFaceAnalyzer
+from nonchalant_affect.face.landmarker import FacialDetector
+from nonchalant_affect.fusion.profiles import SubjectProfileStore
 from nonchalant_affect.training.datasets import generate_synthetic_multimodal_dataset
 from nonchalant_affect.training.multimodal_model import train_multimodal
 from nonchalant_affect.training.ssl_pretrain import pretrain_ssl
@@ -33,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mon.add_argument("--source", default="0", help="Webcam index (0) or path to video file.")
     p_mon.add_argument("--calibration-sec", type=float, default=20.0, help="Neutral baseline duration in seconds.")
     p_mon.add_argument("--method", default="hybrid", choices=["hybrid", "pos", "ycgco_cg", "chrom"])
-    p_mon.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "bbox"])
+    p_mon.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "yunet", "retinaface", "bbox"])
     p_mon.add_argument("--model-path", default="models/face_landmarker.task")
     p_mon.add_argument("--export-jsonl", default=None, help="Optional JSONL telemetry output path.")
     p_mon.add_argument("--headless", action="store_true", help="Run without OpenCV GUI window.")
@@ -44,6 +47,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_mon.add_argument("--session-dir", default=None, help="Directory for telemetry.csv, events.csv, and deterministic summary.")
     p_mon.add_argument("--fusion-ckpt", default=None, help="Optional trained multimodal fusion .pt checkpoint for GPU inference.")
     p_mon.add_argument("--lock-exposure", action="store_true", help="Attempt locking camera auto-exposure for cleaner rPPG.")
+    p_mon.add_argument(
+        "--all",
+        action="store_true",
+        help="All-in-one preset: enable motion magnification, exposure lock, and Kev System One alongside DeepFace, Voice, and archiving.",
+    )
+    p_mon.add_argument("--no-deepface", action="store_true", help="Disable DeepFace Age, Gender, MiniFASNet, and profile matching.")
+    p_mon.add_argument("--no-age-gender", action="store_true", help="Skip DeepFace Age & Gender models (keep MiniFASNet + embeddings).")
+    p_mon.add_argument("--no-antispoof", action="store_true", help="Disable DeepFace MiniFASNet presentation-attack detection.")
+    p_mon.add_argument("--no-profiles", action="store_true", help="Disable face-embedding baseline profile auto-loading/saving.")
+    p_mon.add_argument("--profile-db", default="data/subject_profiles.json", help="JSON path for embedding + SubjectBaseline profiles.")
+    p_mon.add_argument("--profile-name", default=None, help="Optional profile ID label to enroll/update (e.g. aditya).")
+    p_mon.add_argument("--deepface-device", default="auto", choices=["auto", "cuda", "cpu"], help="Execution device for DeepFace models.")
     p_mon.add_argument("--kev", action="store_true", help="Enable non-blocking jaredpalmer/kev System One decisions.")
     p_mon.add_argument("--kev-url", default="http://127.0.0.1:8009", help="Base URL for kev.serve or /v1/systemone API.")
     p_mon.add_argument("--kev-model", default="kev-latest", help="Model identifier sent to /v1/systemone.")
@@ -63,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--session-dir", required=True)
     p_exp.add_argument("--output-dir", default="data/processed")
     p_exp.add_argument("--external-hr-csv", default=None, help="Optional contact HR CSV (timestamp_s,hr_bpm).")
-    p_exp.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "bbox"])
+    p_exp.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "yunet", "retinaface", "bbox"])
 
     # Path 2: SSL + Multimodal training
     p_ssl = sub.add_parser("pretrain-ssl", help="Self-supervised pretraining on unlabeled facial AU sequences.")
@@ -98,6 +113,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_kev.add_argument("--print-payload", action="store_true", help="Print the System One JSON request without sending HTTP.")
     p_kev.add_argument("--save", action="store_true", help="Write kev_decisions.json inside --session-dir.")
 
+    p_df = sub.add_parser("analyze-face", help="Run DeepFace Age, Gender, MiniFASNet liveness, & profile match on an image.")
+    p_df.add_argument("--image", required=True, help="Path to an input image file.")
+    p_df.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "yunet", "retinaface", "bbox"])
+    p_df.add_argument("--model-path", default="models/face_landmarker.task")
+    p_df.add_argument("--no-age-gender", action="store_true")
+    p_df.add_argument("--no-antispoof", action="store_true")
+    p_df.add_argument("--no-embedding", action="store_true")
+    p_df.add_argument("--profile-db", default="data/subject_profiles.json")
+    p_df.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+
     return parser
 
 
@@ -106,6 +131,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "monitor":
+        use_all = bool(args.all)
+        default_ckpt = Path("models/multimodal_fusion.pt")
+        fusion_ckpt = args.fusion_ckpt or (str(default_ckpt) if (use_all and default_ckpt.exists()) else None)
         audio_dev = int(args.audio_device) if (args.audio_device and str(args.audio_device).isdigit()) else args.audio_device
         run_live_monitor(
             source=args.source,
@@ -115,18 +143,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             model_path=args.model_path,
             export_jsonl=args.export_jsonl,
             headless=args.headless,
-            magnify=args.magnify,
+            magnify=bool(args.magnify or use_all),
             enable_audio=not args.no_audio,
             audio_device=audio_dev,
             save_session=not args.no_save_session,
             session_dir=args.session_dir,
-            fusion_ckpt=args.fusion_ckpt,
-            lock_exposure=args.lock_exposure,
-            kev_enabled=args.kev,
+            fusion_ckpt=fusion_ckpt,
+            lock_exposure=bool(args.lock_exposure or use_all),
+            kev_enabled=bool(args.kev or use_all),
             kev_url=args.kev_url,
             kev_model=args.kev_model,
             kev_api_key=args.kev_api_key,
             kev_interval_s=args.kev_interval,
+            deepface_enabled=not args.no_deepface,
+            deepface_age_gender=not args.no_age_gender,
+            deepface_antispoof=not args.no_antispoof,
+            deepface_recognition=not args.no_profiles,
+            deepface_device=args.deepface_device,
+            profile_db_path=args.profile_db,
+            profile_name=args.profile_name,
+            auto_load_profile=not args.no_profiles,
         )
         return 0
 
@@ -241,5 +277,55 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
         print(json.dumps(out, indent=2))
         return 0 if res.ok else 1
+
+    if args.command == "analyze-face":
+        import cv2
+
+        img_bgr = cv2.imread(str(args.image))
+        if img_bgr is None:
+            raise FileNotFoundError(f"Could not read image: {args.image}")
+        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        with FacialDetector(model_path=args.model_path, backend=args.backend, running_mode="IMAGE") as det:
+            obs = det.detect(img_rgb, timestamp_s=0.0)
+        if not obs.detected:
+            print(json.dumps({"detected": False, "error": "no_face_detected"}, indent=2))
+            return 1
+        df_cfg = DeepFaceConfig(
+            enabled=True,
+            enable_age_gender=not args.no_age_gender,
+            enable_antispoof=not args.no_antispoof,
+            enable_recognition=not args.no_embedding,
+            profiles_path=str(args.profile_db),
+            device=args.device,
+        )
+        store = SubjectProfileStore(df_cfg.profiles_path) if df_cfg.enable_recognition else None
+        analyzer = DeepFaceAnalyzer(df_cfg, profile_store=store)
+        res = analyzer.evaluate(
+            frame_bgr=img_bgr,
+            landmarks_xy=obs.landmarks_xy,
+            bbox_xywh=obs.bbox_xywh,
+            timestamp_s=0.0,
+            need_age_gender=df_cfg.enable_age_gender,
+            need_antispoof=df_cfg.enable_antispoof,
+            need_embedding=df_cfg.enable_recognition,
+        )
+        out = {
+            "detected": True,
+            "bbox_xywh": obs.bbox_xywh,
+            "roll_deg": round(obs.roll_deg, 2),
+            "age": res.age,
+            "gender": res.gender,
+            "gender_confidence": round(res.gender_confidence, 4),
+            "gender_scores": res.gender_scores,
+            "antispoof_is_real": res.antispoof_is_real,
+            "antispoof_score": res.antispoof_score,
+            "matched_profile_id": res.matched_profile_id,
+            "profile_distance": res.profile_distance,
+            "device": res.device,
+            "backend_engine": res.backend_engine,
+            "error": res.error,
+        }
+        print(json.dumps(out, indent=2))
+        return 0 if res.ready else 1
 
     return 1

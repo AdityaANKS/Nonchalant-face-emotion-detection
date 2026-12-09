@@ -68,6 +68,21 @@ def _step_to_flat_record(
         "shimmer_pct": round(float(step.vocal.shimmer_pct), 4) if (step.vocal and step.vocal.shimmer_pct is not None) else None,
         "hnr_db": round(float(step.vocal.hnr_db), 3) if (step.vocal and step.vocal.hnr_db is not None) else None,
         "pause_ratio": round(float(step.vocal.pause_ratio), 4) if step.vocal is not None else 0.0,
+        "spectral_tilt_db": (
+            round(float(step.vocal.spectral_tilt_db), 3)
+            if (step.vocal and step.vocal.spectral_tilt_db is not None)
+            else None
+        ),
+        "mfcc_delta_norm": (
+            round(float(step.vocal.mfcc_delta_norm), 4)
+            if step.vocal is not None
+            else 0.0
+        ),
+        "age_estimate": round(float(est.age_estimate), 1) if est.age_estimate is not None else None,
+        "gender_label": est.gender_label,
+        "antispoof_is_real": est.antispoof_is_real,
+        "antispoof_score": round(float(est.antispoof_score), 4) if est.antispoof_score is not None else None,
+        "profile_id": est.profile_id,
         "kev_state": (
             kev_result.choices.get("affect_state")
             if (kev_result is not None and kev_result.ok)
@@ -352,6 +367,17 @@ def build_deterministic_summary(
 
     spoof_pct = round(100.0 * float(tel_df["spoof_suspected"].mean()), 2) if "spoof_suspected" in tel_df.columns else 0.0
 
+    age_valid = tel_df["age_estimate"].dropna().astype(float) if "age_estimate" in tel_df.columns else pd.Series(dtype=float)
+    gender_vals = tel_df["gender_label"].dropna().astype(str) if "gender_label" in tel_df.columns else pd.Series(dtype=str)
+    real_vals = tel_df["antispoof_is_real"].dropna() if "antispoof_is_real" in tel_df.columns else pd.Series(dtype=bool)
+    prof_vals = tel_df["profile_id"].dropna().astype(str) if "profile_id" in tel_df.columns else pd.Series(dtype=str)
+    demog_stats: Dict[str, Any] = {
+        "age_median": round(float(age_valid.median()), 1) if len(age_valid) else None,
+        "gender_mode": str(gender_vals.mode().iloc[0]) if len(gender_vals) else None,
+        "antispoof_real_fraction": round(float(real_vals.astype(float).mean()), 4) if len(real_vals) else None,
+        "profile_id": str(prof_vals.mode().iloc[0]) if len(prof_vals) else None,
+    }
+
     return {
         "session_dir": str(session_dir or ""),
         "total_logged_samples": int(len(tel_df)),
@@ -364,6 +390,7 @@ def build_deterministic_summary(
         "mean_suppression": round(float(tel_df["suppression_mismatch_index"].mean()), 3),
         "max_suppression": round(float(tel_df["suppression_mismatch_index"].max()), 3),
         "baseline": base_info,
+        "demographics": demog_stats,
         "physiology": phys_stats,
         "vocal": vocal_stats,
         "state_breakdown": state_breakdown,
@@ -382,6 +409,12 @@ def format_summary_text(summary: Dict[str, Any]) -> str:
         f"Face Visible    : {summary.get('face_detected_percent', 0.0):.1f}% | Occluded: {summary.get('occluded_percent', 0.0):.1f}% | "
         f"Spoof/Static: {summary.get('spoof_suspected_percent', 0.0):.1f}%"
     )
+    d = summary.get("demographics", {})
+    if d and (d.get("age_median") is not None or d.get("gender_mode") is not None or d.get("profile_id") is not None):
+        lines.append(
+            f"DeepFace        : Profile={d.get('profile_id') or '--'} | Gender={d.get('gender_mode') or '--'} | "
+            f"Age~{d.get('age_median') or '--'} | LivenessReal={d.get('antispoof_real_fraction')}"
+        )
 
     b = summary.get("baseline", {})
     if b:

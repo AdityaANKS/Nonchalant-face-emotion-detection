@@ -95,5 +95,5 @@ def test_session_export_and_external_hr_alignment(tmp_path: Path) -> None:
     with np.load(records[-1].npz_path) as arr:
         assert arr["visual"].shape == (48, 20)
         assert arr["phys"].shape == (32, 6)
-        assert arr["audio"].shape == (32, 6)
+        assert arr["audio"].shape == (32, 10)
         assert arr["phys"][-1, 0] > 0.5  # reflected +25 BPM HR jump from oximeter

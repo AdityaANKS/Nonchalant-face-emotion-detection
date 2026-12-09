@@ -3,6 +3,7 @@
 from nonchalant_affect.config import (
     AudioConfig,
     CalibrationConfig,
+    DeepFaceConfig,
     FaceAUConfig,
     FusionConfig,
     PipelineConfig,
@@ -13,6 +14,7 @@ from nonchalant_affect.config import (
 __all__ = [
     "AudioConfig",
     "CalibrationConfig",
+    "DeepFaceConfig",
     "FaceAUConfig",
     "FusionConfig",
     "PipelineConfig",

@@ -20,8 +20,10 @@ from nonchalant_affect.face.action_units import AU_NAMES
 VISUAL_FEATURE_DIM: int = len(AU_NAMES) + 3
 # 6 physiological features: hr_delta_norm, rmssd_ratio, sdnn_ratio, snr_norm, bvp_std, lf_hf_norm
 PHYS_FEATURE_DIM: int = 6
-# 6 subtle vocal features: speech_active, pitch_shift_st, jitter_norm, shimmer_norm, hnr_norm, pause_ratio
-AUDIO_FEATURE_DIM: int = 6
+# 10 subtle vocal features:
+# [speech_active, pitch_shift_st, jitter_norm, shimmer_norm, hnr_norm,
+#  pause_ratio, mfcc_dev_norm, mfcc_delta_norm, spectral_tilt_norm, spectral_centroid_dev]
+AUDIO_FEATURE_DIM: int = 10
 
 STATE_LABELS: Tuple[str, ...] = (
     "calm_neutral",
@@ -70,27 +72,38 @@ class MultimodalAffectDataset(Dataset):
         return len(self.records)
 
     @staticmethod
-    def _pad_or_trim(arr: np.ndarray, target_len: int) -> np.ndarray:
+    def _pad_or_trim(
+        arr: np.ndarray,
+        target_len: int,
+        target_dim: Optional[int] = None,
+    ) -> np.ndarray:
         t, d = arr.shape
+        out = arr.astype(np.float32)
+        if target_dim is not None and d != target_dim:
+            if d < target_dim:
+                out = np.hstack([out, np.zeros((t, target_dim - d), dtype=np.float32)])
+            else:
+                out = out[:, :target_dim]
+            d = target_dim
         if t == target_len:
-            return arr.astype(np.float32)
+            return out
         if t > target_len:
             # Take centered or trailing window
-            return arr[-target_len:].astype(np.float32)
+            return out[-target_len:]
         pad = np.zeros((target_len - t, d), dtype=np.float32)
-        return np.vstack([pad, arr.astype(np.float32)])
+        return np.vstack([pad, out])
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         rec = self.records[idx]
         with np.load(rec.npz_path) as data:
-            vis = self._pad_or_trim(data["visual"], self.seq_len_visual)
+            vis = self._pad_or_trim(data["visual"], self.seq_len_visual, VISUAL_FEATURE_DIM)
             phys = (
-                self._pad_or_trim(data["phys"], self.seq_len_phys)
+                self._pad_or_trim(data["phys"], self.seq_len_phys, PHYS_FEATURE_DIM)
                 if "phys" in data
                 else np.zeros((self.seq_len_phys, PHYS_FEATURE_DIM), dtype=np.float32)
             )
             audio = (
-                self._pad_or_trim(data["audio"], self.seq_len_phys)
+                self._pad_or_trim(data["audio"], self.seq_len_phys, AUDIO_FEATURE_DIM)
                 if "audio" in data
                 else np.zeros((self.seq_len_phys, AUDIO_FEATURE_DIM), dtype=np.float32)
             )
@@ -238,6 +251,8 @@ def generate_synthetic_multimodal_dataset(
             phys[:, 0] += 0.15  # gentle HR bump
             audio[:, 0] = 0.4
             audio[:, 1] += 0.15
+            audio[:, 6] += 0.15
+            audio[:, 7] += 0.12
             arousal, valence, suppression = 0.35, 0.60, 0.10
         elif state_id == 2:  # cognitive_load
             vis[:, au_idx["AU4"]] += 0.28
@@ -247,6 +262,8 @@ def generate_synthetic_multimodal_dataset(
             phys[:, 1] -= 0.18
             audio[:, 0] = 0.6
             audio[:, 5] += 0.45  # elevated speech pause ratio
+            audio[:, 6] += 0.25
+            audio[:, 8] += 0.18
             arousal, valence, suppression = 0.55, -0.10, 0.35
         elif state_id == 3:  # suppressed_arousal ("nonchalant" masked stress + vocal leak)
             t0 = int(rng.integers(10, seq_len_visual - 12))
@@ -260,6 +277,10 @@ def generate_synthetic_multimodal_dataset(
             audio[:, 1] += 0.55  # pitch shift upward
             audio[:, 2] += 0.45  # jitter elevation
             audio[:, 5] += 0.35  # micro-hesitations
+            audio[:, 6] += 0.60  # MFCC shift under vocal tension
+            audio[:, 7] += 0.48  # MFCC delta modulation
+            audio[:, 8] += 0.52  # pressed-phonation spectral tilt shift
+            audio[:, 9] += 0.35  # spectral centroid rise
             arousal, valence, suppression = 0.82, -0.35, 0.88
         else:  # unmasked_tension
             vis[:, au_idx["AU4"]] += 0.48
@@ -270,6 +291,10 @@ def generate_synthetic_multimodal_dataset(
             audio[:, 0] = 0.8
             audio[:, 1] += 0.45
             audio[:, 2] += 0.40
+            audio[:, 6] += 0.55
+            audio[:, 7] += 0.50
+            audio[:, 8] += 0.45
+            audio[:, 9] += 0.30
             arousal, valence, suppression = 0.78, -0.68, 0.22
 
         return vis, phys, audio, arousal, valence, suppression
@@ -311,3 +336,38 @@ def generate_synthetic_multimodal_dataset(
     unl_manifest = save_manifest(unlabeled_records, out / "unlabeled_manifest.jsonl")
     lbl_manifest = save_manifest(labeled_records, out / "labeled_manifest.jsonl")
     return unl_manifest, lbl_manifest
+
+
+def inspect_ravdess_savee_directory(speech_root: str | Path) -> Dict[str, Any]:
+    """Summarize RAVDESS / SAVEE `.wav` speech clips for Conv1D acoustic pretraining."""
+    root = Path(speech_root)
+    if not root.exists():
+        raise FileNotFoundError(
+            f"Speech dataset directory not found at {root}. "
+            "Download RAVDESS or SAVEE audio archives locally before indexing."
+        )
+    wavs = sorted(root.rglob("*.wav"))
+    ravdess_emotions = {
+        "01": "neutral",
+        "02": "calm",
+        "03": "happy",
+        "04": "sad",
+        "05": "angry",
+        "06": "fearful",
+        "07": "disgust",
+        "08": "surprised",
+    }
+    by_emotion: Dict[str, int] = {}
+    for wp in wavs:
+        parts = wp.stem.split("-")
+        if len(parts) == 7 and parts[2] in ravdess_emotions:
+            label = ravdess_emotions[parts[2]]
+        else:
+            label = "other"
+        by_emotion[label] = by_emotion.get(label, 0) + 1
+    return {
+        "root": str(root),
+        "wav_count": len(wavs),
+        "emotion_counts": by_emotion,
+        "sample_wavs": [str(p) for p in wavs[:5]],
+    }

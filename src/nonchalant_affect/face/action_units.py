@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from nonchalant_affect.config import FaceAUConfig
+from nonchalant_affect.face.alignment import align_landmarks_by_eyes
 from nonchalant_affect.face.smoothing import OneEuroFilterArray
 
 
@@ -251,10 +252,11 @@ def compute_gaze_aversion(blendshapes: Mapping[str, float]) -> float:
 
 
 def geometric_aus_from_landmarks(landmarks_xy: np.ndarray) -> Tuple[Dict[str, float], float, float]:
-    """Fallback geometric AU proxies + (blink_left, blink_right) from 468+ landmarks."""
+    """Fallback geometric AU proxies + (blink_left, blink_right) from 468+ aligned landmarks."""
     if len(landmarks_xy) < 468:
         return {name: 0.0 for name in AU_NAMES}, 0.0, 0.0
 
+    landmarks_xy, _ = align_landmarks_by_eyes(landmarks_xy)
     iod = float(np.linalg.norm(landmarks_xy[263, :2] - landmarks_xy[33, :2]))
     iod = max(iod, 1e-4)
 

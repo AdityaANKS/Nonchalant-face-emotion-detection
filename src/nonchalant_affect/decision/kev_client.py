@@ -96,6 +96,8 @@ def format_window_state(
     snr_db: float | None = None,
     jitter_pct: float | None = None,
     pause_ratio: float = 0.0,
+    spectral_tilt_db: float | None = None,
+    mfcc_delta_norm: float = 0.0,
 ) -> str:
     """Format a compact, token-efficient state summary over a recent 3-5s window."""
     if not estimates:
@@ -141,14 +143,24 @@ def format_window_state(
         voice_parts.append(f"shift={latest.pitch_shift_semitones:+.1f}st")
     if jitter_pct is not None:
         voice_parts.append(f"jitter={jitter_pct:.2f}%")
+    if spectral_tilt_db is not None:
+        voice_parts.append(f"tilt={spectral_tilt_db:+.1f}dB")
+    if mfcc_delta_norm > 0.0:
+        voice_parts.append(f"mfcc_vel={mfcc_delta_norm:.2f}")
     if pause_ratio > 0.0:
         voice_parts.append(f"pause={100*pause_ratio:.0f}%")
 
     cues_str = "; ".join(latest.evidence_cues[:5]) if latest.evidence_cues else "none"
+    spoof_part = ""
+    if latest.antispoof_is_real is not None:
+        spoof_part = f", liveness_real={latest.antispoof_is_real} (score={latest.antispoof_score or 0.0:.2f})"
+    demo_part = ""
+    if latest.age_estimate is not None or latest.gender_label is not None:
+        demo_part = f", age={latest.age_estimate}, gender={latest.gender_label}"
 
     return (
         f"Window: {t0:.1f}s..{t1:.1f}s | Calibrated={baseline.calibrated} | "
-        f"Occluded={100*occ_frac:.0f}% | RuleState={latest.state_label} (conf={latest.confidence:.2f}).\n"
+        f"Occluded={100*occ_frac:.0f}% | RuleState={latest.state_label} (conf={latest.confidence:.2f}{spoof_part}{demo_part}).\n"
         f"Pulse & HRV: {hr_line}, {rmssd_line}, rPPG_SNR={snr_line}, stale={latest.rppg_stale}.\n"
         f"Facial & Sleepiness: arousal={np.mean(arousals):.2f}, suppression={np.mean(suppressions):.2f}, "
         f"sleepiness={np.max(sleeps):.2f}, PERCLOS={100*perclos:.0f}%, blink_rate={blink_rate_per_min:.0f}/m, "
