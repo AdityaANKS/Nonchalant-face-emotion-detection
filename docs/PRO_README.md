@@ -1,51 +1,57 @@
-# Pro Engineering Architecture & Technical Reference
+# Pro Engineering Architecture, DSP Internals & Technical Specification
 
 > Looking for the quick, beginner-friendly setup and single-command quick start? Head back to the main [README.md](../README.md).
+>
+> **Formal Mathematical Reference:** Every filter equation, rPPG projection matrix, One-Euro recurrence, acoustic DSP formula, MAD calibration rule, neural cross-attention layer, and loss objective is typeset in **[`math.tex`](../math.tex)** and pre-compiled to **[`math.pdf`](../math.pdf)** (`Tectonic 0.17.0`).
 
-This document details the mathematical signal processing, deep learning architectures, threading model, and calibration mechanics powering **Nonchalant Face Emotion Detection & rPPG Multimodal Affective Analysis**.
-
----
-
-## 1. Core Research Problem & Architectural Thesis
-
-Standard Facial Expression Recognition (FER) models (such as FER-2013 CNNs) fail on naturalistic, composed ("nonchalant") faces for three structural reasons:
-
-1. **Macro-expression dataset bias:** Composed adults exhibit subtle muscle contractions (`< 0.15` blendshape amplitude) or micro-expressions (`< 200–500 ms`), whereas public FER datasets skew toward posed macro-expressions.
-2. **Inter-subject baseline variance:** Resting brow furrow, eyelid aperture (including natural ptosis or asymmetrical eyes), facial symmetry, voice $F_0$ register, and resting heart rate (`~54–95 BPM`) vary substantially across individuals. Absolute thresholds cause systematic false positives.
-3. **Cross-modal timescale mismatch:** Facial micro-twitches occur over `100–500 ms`, while camera remote photoplethysmography (rPPG) requires `5–11 s` for heart rate estimation and `10–20 s` for Heart Rate Variability (`RMSSD`, `SDNN`, `pNN50`, `LF/HF`).
-
-**Solution:** Anchor all modalities to a **per-subject resting baseline (`SubjectBaseline`)**, isolate self-speech with **audio-visual lip-motion gating**, normalize facial geometry via **eye-line affine alignment**, run asynchronous PyTorch CUDA models (`Age`, `Gender`, `MiniFASNet`, `GhostFaceNet`) without blocking the 30 FPS video/rPPG thread, and optionally fuse everything with **self-supervised Conv1D/Cross-Attention networks** or **prefill-only System One (`jaredpalmer/kev`) reasoning**.
+This document provides the deep systems-engineering specification, concurrency guarantees, mathematical signal processing pipelines, PyTorch CUDA execution layout, and multi-task representation architecture powering **Nonchalant Face Emotion Detection & rPPG Multimodal Affective Analysis**.
 
 ---
 
-## 2. System Dataflow & Concurrency Model
+## 1. Core Engineering Problem & Architectural Thesis
+
+Standard Facial Expression Recognition (FER) models (such as FER-2013 CNNs) fail on naturalistic, composed ("nonchalant") faces due to three coupled engineering and signal-theoretic bottlenecks:
+
+1. **Macro-expression dataset bias & SNR collapse:** Composed subjects exhibit sub-threshold micro-contractions (`< 0.15` blendshape amplitude) and `< 200–500 ms` leakage transients buried beneath webcam sensor noise and natural facial resting differences.
+2. **Inter-subject non-stationarity:** Resting brow height, eyelid aperture (including ptosis, one closed/squinted eye, and misaligned eyes), facial asymmetry, speaker $F_0$ register/vocal-tract length, and resting heart rate (`~54–95 BPM`) span wide distributions—making global thresholds systematically miscalibrated.
+3. **Multi-horizon timescale & latency mismatch:** Facial micro-twitches live at `100–500 ms` (`30 Hz` sample scale), whereas sub-pixel remote photoplethysmography (rPPG) pulse extraction requires `5–11 s` windows (`0.72–3.00 Hz`) and autonomic Heart Rate Variability (`RMSSD`, `SDNN`, `pNN50`, `LF/HF`) requires `10–20 s` windows, all while heavy GPU models (`Age`, `Gender`, `MiniFASNet`, `GhostFaceNet`) and LLM prefills (`kev`) must execute **zero-drop** without blocking the `33 ms` capture loop.
+
+**Architectural Solution:**
+- **Zero-Backpressure Decoupled Concurrency:** Isolate the `30 FPS` capture + `MediaPipe` + `rPPG` real-time thread from heavyweight CUDA Vision inference (`AsyncDeepFaceMonitor`) and System One HTTP prefill calls (`AsyncKevMonitor`) using single-slot latest-state overwriting rather than unbounded queues.
+- **Scale-Robust Per-Subject Anchoring (`SubjectBaseline`):** Normalize every facial Action Unit (`MAD`-scaled $z$-scores with `tanh` soft-clipping), pulse delta, ocular asymmetry/ptosis offset, and vocal MFCC/spectral-tilt profile relative to each individual's resting baseline, persisted anonymously by `512`-d face embedding (`zero` JPEG images saved).
+- **Geometric & Acoustic Isolation:** Apply $SE(2)$ eye-line affine alignment to eliminate head-roll AU distortion, `OneEuroFilterArray` velocity-adaptive cutoff to crush jitter without smearing micro-leaks, and a visual lip-oscillation speaker gate (`0.55 s` latch) to strip surrounding background voices from vocal stress analysis.
+- **Self-Supervised Cross-Timescale Neural Fusion:** Pretrain a `Conv1d + Transformer` encoder via masked span reconstruction + symmetric InfoNCE contrastive loss, then cross-attend visual tokens over residual `AudioConv1DEncoder` (`10`-ch acoustic frames) and physiological `GRU` tokens.
+
+---
+
+## 2. Real-Time Concurrency & Execution Topology
 
 ```text
-Webcam (BGR @ ~30fps) ──► FacialDetector (MediaPipe max_faces=3 / YuNet / RetinaFace / Haar)
-   │                             │
-   │                             ├──► Primary Subject Lock (_select_primary_index IoU + area)
-   │                             ├──► Eye-Line Affine Alignment (alignment.py)
-   │                             ├──► SubtleFacialTracker (17 AUs + One-Euro + PERCLOS + Tongue)
-   │                             └──► ROI Extractor (Forehead + Lower Cheeks + Corner BG ref)
-   │                                         │
-   │                                         ▼
-   │                             rPPG Engine (hybrid: YCgCo/POS/CHROM + [0.72–3.00 Hz] + IBI/HRV)
+Webcam (BGR @ ~30fps, main thread, zero blocking I/O)
+   ├──► FacialDetector (MediaPipe max_faces=3 / YuNet / RetinaFace / Haar)
+   │         ├──► Primary Subject Continuity Lock (_select_primary_index: IoU + centroid + area)
+   │         ├──► SE(2) Eye-Line Affine Alignment (alignment.py) -> roll-invariant geometric AUs
+   │         ├──► SubtleFacialTracker (17 AUs + OneEuro + PERCLOS + blink dur + yawn + YCrCb tongue)
+   │         └──► Eyewear-Safe ROI Extractor (Forehead + Lower Cheeks + Corner Ambient BG Reference)
+   │                     │
+   │                     ▼
+   │         Uniform Cubic-Spline Resampler (30 Hz) -> rPPG DSP (YCgCo/POS/CHROM hybrid + Butterworth [0.72–3.00 Hz])
+   │                                                -> Sub-58 BPM Sway Guard + IBI Welch PSD (LF/HF, RMSSD, SDNN)
    │
-   ├──► AsyncDeepFaceMonitor (daemon thread, single-slot frame overwrite, PyTorch CUDA)
-   │         ├── MiniFASNetV2 + MiniFASNetV1SE (0.8s cadence, 2.7x & 4.0x frame crops)
-   │         ├── AgeModel + GenderModel (4.0s cadence, rolling median / EMA stabilized)
-   │         └── GhostFaceNet 512-d L2 Embedding (3.0s cadence) ──► SubjectProfileStore (JSON)
+   ├──► AsyncDeepFaceMonitor (daemon thread, single-slot frame overwrite, DEEPFACE_BACKEND_ENGINE="pytorch" @ cuda:0)
+   │         ├──► Multi-Scale Presentation-Attack Net: MiniFASNetV2 (2.7x) + MiniFASNetV1SE (4.0x) @ 0.8s cadence
+   │         ├──► Demography Trunk: AgeModel (101-bin softmax + 7-pt median) & GenderModel (EMA) @ 4.0s cadence
+   │         └──► Identity Matcher: GhostFaceNet (512-d L2 cosine match <= 0.55) -> SubjectProfileStore (JSON)
    │
-   └──► MicrophoneStreamer (sounddevice @ 16 kHz) ──► SubtleVocalAnalyzer
-             ├── Lip-motion gated VAD (self_speech vs surround_voice)
-             └── F0 (norm autocorr), HNR (Boersma), Jitter, Shimmer, Pause, 13 MFCCs, ΔMFCC, Tilt(dB)
-                       │
-                       ▼
-           MultimodalAffectFuser (Baseline Z-Scores + Arousal + Suppression + Probabilities)
-                       │
-                       ├──► Optional NonchalantMultimodalNet (PyTorch CUDA Path 2 NN)
-                       ├──► Optional AsyncKevMonitor (POST /v1/systemone, 5s rolling text state)
-                       └──► SessionArchiver (5Hz telemetry.csv + events.csv + summary.json/txt; NO JPEGs)
+   ├──► MicrophoneStreamer (sounddevice @ 16 kHz ring buffer, 40ms frame / 20ms hop) -> SubtleVocalAnalyzer
+   │         ├──► Adaptive Noise Floor + ZCR VAD + Visual Lip-Motion Gate (self_speech vs surround_voice)
+   │         └──► Boersma Autocorrelation F0 & HNR, Jitter/Shimmer, 26-band Mel -> 13 MFCCs, ΔMFCC, Spectral Tilt
+   │
+   ▼
+MultimodalAffectFuser (Baseline Z-Scores + Suppression Mismatch + Cognitive Load + Sleepiness + 6-Class Softmax)
+   ├──► Optional CUDA NonchalantMultimodalNet (Path 2 SSL + AudioConv1DEncoder + 4-head Cross-Attention)
+   ├──► Optional AsyncKevMonitor (POST /v1/systemone prefills over 5s rolling state strings)
+   └──► SessionArchiver (5Hz telemetry.csv + state-transition events.csv + summary.json/txt; strictly NO JPEGs)
 ```
 
 ---
@@ -114,9 +120,22 @@ Webcam (BGR @ ~30fps) ──► FacialDetector (MediaPipe max_faces=3 / YuNet / 
 
 ---
 
-## 5. Companion Guides & Papers
+## 5. Mathematical Reference Compilation (`Tectonic` / LaTeX Workshop)
+
+All signal-processing equations, adaptive filter recurrences, Mel/DCT transforms, trimodal fusion weights, and neural loss formulations live in **[`math.tex`](../math.tex)** and are compiled to **[`math.pdf`](../math.pdf)** (`148 KB`, checked into the repository).
+
+- **Workspace IDE integration:** [.vscode/settings.json](../.vscode/settings.json) configures LaTeX Workshop to compile directly with **`tectonic`** (`tectonic --synctex --keep-logs -o %OUTDIR% %DOC%`), avoiding heavyweight `MiKTeX`/`latexmk` requirements.
+- **Recompile from terminal:**
+  ```powershell
+  tectonic --synctex --keep-logs math.tex
+  ```
+
+---
+
+## 6. Companion Guides & Papers
 
 - [Beginner Quick Start (`README.md`)](../README.md)
+- [**Formal Mathematical Formulation (`math.pdf`)**](../math.pdf) | [**LaTeX Source (`math.tex`)**](../math.tex)
 - [Kev / System One Decision Engine Guide](KEV_DECISION_GUIDE.md)
 - [Datasets & Self-Supervised Learning Guide](DATASETS_AND_SSL_GUIDE.md)
 - [Controlled Data Collection & Calibration Protocol](DATA_COLLECTION_PROTOCOL.md)

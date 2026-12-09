@@ -1,0 +1,378 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=teal,
+    pdftitle={Mathematical Formulation: Nonchalant Face Emotion Detection & Multimodal rPPG Analysis},
+}
+
+\title{\textbf{Mathematical Formulation \& Signal-Processing Reference}\\
+\large Nonchalant Face Emotion Detection, Contactless rPPG, Vocal Micro-Acoustics, DeepFace, \& Multimodal Neural Fusion}
+\author{Aditya (\texttt{github.com/AdityaANKS/Nonchalant-face-emotion-detection})}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Remote Photoplethysmography (rPPG) \& Cardiac HRV}
+\textit{Implemented in \texttt{src/nonchalant\_affect/rppg/roi.py}, \texttt{rppg/signal.py}, and \texttt{rppg/hrv.py}.}
+
+\subsection{Skin Masking, Quality Scoring, \& Multi-ROI Fusion}
+For each facial Region of Interest $r \in \{\text{left cheek}, \text{right cheek}, \text{forehead}\}$ inside polygon $\Omega_r$ on RGB frame $I(x,y) = (R,G,B)^\top$, pixel luminance is
+\[
+Y_{\text{luma}}(x,y) = \frac{R(x,y) + G(x,y) + B(x,y)}{3}.
+\]
+Valid skin pixels $\mathcal{V}_r \subseteq \Omega_r$ satisfy glare/shadow exclusion and $\mathrm{YC_rC_b}$ chrominance skin bounds:
+\[
+\mathcal{V}_r = \bigl\{ (x,y) \in \Omega_r : I_{\min} \le Y_{\text{luma}}(x,y) \le I_{\max},\; 125 \le C_r(x,y) \le 185,\; 70 \le C_b(x,y) \le 135 \bigr\},
+\]
+with $I_{\min}=15.0$, $I_{\max}=242.0$. Denoting highlight saturation fraction $f_{\text{glare},r} = \frac{|\{(x,y)\in\Omega_r : Y_{\text{luma}} > I_{\max}\}|}{|\Omega_r|}$, glare is flagged if $f_{\text{glare},r} > 0.15$.
+Given spatial RGB mean $\bar{\mathbf{c}}_r(t) = \frac{1}{|\mathcal{V}_r|} \sum_{(x,y)\in\mathcal{V}_r} I(x,y,t)$ and channel mean std dev
+$\bar{\sigma}_r = \frac{1}{3}\sum_{c\in\{R,G,B\}} \sigma_{r,c}$, ROI quality $Q_r \in [0,1]$ is:
+\begin{align*}
+U_r &= \operatorname{clip}\!\left(1 - \frac{\max(0,\, \bar{\sigma}_r - 28)}{45},\; 0.25,\; 1\right), \\
+Q_r &= \operatorname{clip}\!\left(\frac{|\mathcal{V}_r|}{|\Omega_r|} \cdot \min\!\left(1, \frac{|\mathcal{V}_r|}{400}\right) \cdot U_r \cdot \gamma_{\text{chroma}} \cdot (1 - f_{\text{glare},r}),\; 0,\; 1\right),
+\end{align*}
+where $\gamma_{\text{chroma}} = 1.0$ (or $0.35$ if $|\mathcal{V}_r| < 16$ falls back to luma-only masking).
+
+Over a temporal window, baseline weights $\mathbf{w}_{\text{base}} = (0.50, 0.50, 0.45)$ scale as $w_r(t) = w_{\text{base},r}\max(0, Q_r(t))$ and are attenuated by jump gating, macro expressions ($a_{\text{expr}} > 0.35 \Rightarrow \text{cheeks} \times 0.20$), and active speech ($s > 0.5 \Rightarrow \text{cheeks} \times 0.15$); whenever $\|\bar{\mathbf{c}}_r(t) - \operatorname{med}(\bar{\mathbf{c}}_r)\|_2 > 2\Delta_{\max}$, $w_r(t) \leftarrow 0.05\,w_r(t)$:
+\[
+\bar{\mathbf{c}}(t) = \frac{\sum_r w_r(t)\,\bar{\mathbf{c}}_r(t)}{\sum_r w_r(t)}.
+\]
+
+\subsection{Chrominance Pulse Projections (\texorpdfstring{$\mathrm{YCgCo}$, $\mathrm{POS}$, $\mathrm{CHROM}$}{YCgCo, POS, CHROM})}
+Irregular camera timestamps $\{t_k\}$ are first resampled onto a uniform grid $t_n$ ($f_s = 30\text{ Hz}$) via cubic spline interpolation ($n \ge 8$) or linear interpolation.
+
+\paragraph{1. $\mathrm{YCgCo}$ Green-Chrominance ($C_g$):}
+\[
+p_{C_g}(t) = -0.25\,R(t) + 0.50\,G(t) - 0.25\,B(t).
+\]
+
+\paragraph{2. Plane-Orthogonal-to-Skin ($\mathrm{POS}$, overlap-add over sliding window $W$ of length $1.6\text{ s}$):}
+Inside window $W$, let $\mathbf{c}_{\text{norm}}(t) = \frac{\bar{\mathbf{c}}(t)}{\operatorname{mean}_{u \in W}\bar{\mathbf{c}}(u)} - \mathbf{1} = (R_n, G_n, B_n)^\top$. Define projection axes:
+\[
+S_1(t) = G_n(t) - B_n(t), \qquad S_2(t) = G_n(t) + B_n(t) - 2 R_n(t),
+\]
+\[
+\alpha_{\text{POS}} = \frac{\sigma(S_1)}{\sigma(S_2)}, \qquad p_W(t) = \bigl(S_1(t) + \alpha_{\text{POS}}\,S_2(t)\bigr) - \overline{S_1 + \alpha_{\text{POS}} S_2},
+\]
+and average overlapping segments across the sequence: $p_{\text{POS}}(t) = \frac{1}{N_{\text{ov}}(t)}\sum_{W \ni t} p_W(t)$.
+
+\paragraph{3. Chrominance-Based rPPG ($\mathrm{CHROM}$, overlap-add over $1.6\text{ s}$):}
+\[
+X_s(t) = 3 R_n(t) - 2 G_n(t), \qquad Y_s(t) = 1.5 R_n(t) + G_n(t) - 1.5 B_n(t),
+\]
+\[
+\alpha_{\text{CHROM}} = \frac{\sigma(X_s)}{\sigma(Y_s)}, \qquad s_W(t) = \bigl(X_s(t) - \alpha_{\text{CHROM}}\,Y_s(t)\bigr) - \overline{X_s - \alpha_{\text{CHROM}} Y_s}.
+\]
+
+\subsection{Zero-Phase Bandpass, FFT–iFFT Reconstruction, \& Spectral SNR}
+The raw projection $x(t)$ is linearly detrended, mean-centered, passed through a forward--backward 3rd-order Butterworth IIR bandpass filter ($[f_{\text{low}}, f_{\text{high}}] = [0.72, 3.00]\text{ Hz}$, eliminating sub-$0.7\text{ Hz}$ breathing sway), and reconstructed in the cardiac passband via discrete Fourier transform:
+\[
+\hat{x}[n] = \operatorname{iFFT}\!\Bigl(\mathbb{I}_{\{f_{\text{low}} \le f_k \le f_{\text{high}}\}} \cdot \operatorname{FFT}\bigl(x_{\text{filt}}[n]\bigr)\Bigr).
+\]
+High-resolution power spectrum $P(f)$ is evaluated using a Hann window $h[n]$ zero-padded to $N_{\text{FFT}} = \max\!\bigl(2048,\; 2^{\lceil \log_2(4N)\rceil}\bigr)$:
+\[
+P(f_k) = \left|\sum_{n=0}^{N-1} x_{\text{filt}}[n]\,h[n]\,e^{-j 2\pi k n / N_{\text{FFT}}}\right|^2.
+\]
+Let $f_{\text{peak}} = \arg\max_{f \in [0.72, 2.60]} P(f)$ and $\text{BPM}_{\text{raw}} = 60 f_{\text{peak}}$. To avoid locking onto $<58\text{ BPM}$ motion/sway when true pulse power exists in $[0.97, 2.25]\text{ Hz}$ ($58\text{--}135\text{ BPM}$):
+\[
+\text{if } \text{BPM}_{\text{raw}} < 58 \text{ and } \max_{f \in [0.97, 2.25]} P(f) \ge 0.50\,P(f_{\text{peak}}) \implies f_{\text{peak}} \leftarrow \arg\max_{f \in [0.97, 2.25]} P(f).
+\]
+Cardiac signal mask $\mathcal{M}_{\text{sig}} = \{f : |f - f_{\text{peak}}| \le \Delta_h \lor |f - 2 f_{\text{peak}}| \le \Delta_h\}$ ($\Delta_h = 0.15\text{ Hz}$) defines in-band SNR:
+\[
+\mathrm{SNR}_{\text{dB}} = 10 \log_{10}\!\left(\frac{\sum_{f \in \mathcal{M}_{\text{sig}}} P(f)}{\sum_{f \notin \mathcal{M}_{\text{sig}}} P(f)}\right).
+\]
+In \texttt{hybrid} mode, the projection maximizing $\mathrm{SNR}_{\text{dB}}$ between $\mathrm{POS}$ and $C_g$ is chosen. Physiological HR tracking applies slew clamping ($\Delta_{\max} = \max(1.5,\; \Delta t_{\text{eval}}\cdot r_{\text{slew}})$) and exponential smoothing:
+\[
+\widehat{\mathrm{HR}}_t = \alpha_{\text{hr}}\,\operatorname{clip}\!\bigl(\mathrm{HR}_t,\; \widehat{\mathrm{HR}}_{t-1}-\Delta_{\max},\; \widehat{\mathrm{HR}}_{t-1}+\Delta_{\max}\bigr) + (1 - \alpha_{\text{hr}})\,\widehat{\mathrm{HR}}_{t-1}.
+\]
+
+\subsection{Heart Rate Variability (IBI, RMSSD, SDNN, pNN50, LF/HF)}
+Systolic peaks $\{t_{p_k}\}$ on $z$-normalized $\hat{x}(t)$ (minimum refractory distance $0.30\text{ s}$, prominence $\ge 0.35$) yield inter-beat intervals $\mathrm{IBI}_k = \frac{t_{p_{k+1}} - t_{p_k}}{f_s}\cdot 1000\text{ ms}$, filtered to $[300, 1500]\text{ ms}$ and MAD-gated ($|\mathrm{IBI}_k - \operatorname{median}(\mathrm{IBI})| \le 0.25\,\operatorname{median}(\mathrm{IBI})$):
+\[
+\mathrm{BPM}_{\text{IBI}} = \frac{60000}{\overline{\mathrm{IBI}}}, \qquad
+\mathrm{RMSSD} = \sqrt{\frac{1}{M-1}\sum_{k=1}^{M-1}(\mathrm{IBI}_{k+1} - \mathrm{IBI}_k)^2},
+\]
+\[
+\mathrm{SDNN} = \sqrt{\frac{1}{M-1}\sum_{k=1}^{M}(\mathrm{IBI}_k - \overline{\mathrm{IBI}})^2}, \qquad
+\mathrm{pNN50} = \frac{1}{M-1}\sum_{k=1}^{M-1} \mathbb{I}\bigl(|\mathrm{IBI}_{k+1} - \mathrm{IBI}_k| > 50\text{ ms}\bigr).
+\]
+Resampling clean IBIs uniformly at $4\text{ Hz}$, linearly detrending, and estimating Welch PSD $S_{\text{IBI}}(f)$ gives sympathovagal balance:
+\[
+\frac{\mathrm{LF}}{\mathrm{HF}} = \frac{\int_{0.04}^{0.15} S_{\text{IBI}}(f)\,df}{\int_{0.15}^{0.40} S_{\text{IBI}}(f)\,df}.
+\]
+
+\subsection{Liveness Spatial Coherence \& Common-Mode Screen-Flicker Rejection}
+Normalized forehead ($\hat{x}_f$) and cheek ($\hat{x}_c$) bandpass waveforms are compared across discrete lags $l \in \{-3,\dots,+3\}$:
+\[
+\rho_{\text{ROI}} = \max_{l \in \{-3,\dots,3\}} \operatorname{corr}\bigl(\hat{x}_f[n],\, \hat{x}_c[n+l]\bigr),
+\]
+rejecting implausibly incoherent artifacts ($\rho_{\text{ROI}} < -0.25$) or green AC amplitude out of range ($\sigma(G_{\text{band}}) \notin [0.01, 8.0]$). Corner ambient reference $\bar{c}_{\text{bg}}(t)$ rejects severe common-mode flicker only when $|\mathrm{BPM} - \mathrm{BPM}_{\text{bg}}| \le 3.0$, $\mathrm{SNR}_{\text{bg}} \ge 3.0\text{ dB}$, and $\sigma(G_{\text{bg,band}}) \ge 0.85\max(\sigma(G_{\text{band}}), 0.25)$.
+
+% ============================================================================
+\section{Facial Alignment, One-Euro Kinematics, Sleepiness, \& Motion Magnification}
+\textit{Implemented in \texttt{src/nonchalant\_affect/face/alignment.py}, \texttt{smoothing.py}, \texttt{action\_units.py}, \texttt{magnification.py}, and \texttt{landmarker.py}.}
+
+\subsection{Eye-Line Affine Landmark Normalization \& Primary Subject Tracking}
+Given outer eye corner landmarks $\mathbf{p}_{33} = (x_{33}, y_{33})^\top$ and $\mathbf{p}_{263} = (x_{263}, y_{263})^\top$ with inter-ocular distance $\mathrm{IOD} = \|\mathbf{p}_{263} - \mathbf{p}_{33}\|_2$, head roll angle and midpoint are:
+\[
+\theta_{\text{roll}} = \operatorname{atan2}(y_{263}-y_{33},\, \max(|x_{263}-x_{33}|, 10^{-4})), \qquad \mathbf{m} = \frac{\mathbf{p}_{33} + \mathbf{p}_{263}}{2}.
+\]
+Each 2D landmark $\mathbf{p}_j$ is rotated into upright coordinates via
+\[
+\mathbf{p}_j^{\text{align}} =
+\begin{bmatrix} \cos(-\theta_{\text{roll}}) & -\sin(-\theta_{\text{roll}}) \\ \sin(-\theta_{\text{roll}}) & \cos(-\theta_{\text{roll}}) \end{bmatrix}
+(\mathbf{p}_j - \mathbf{m}) + \mathbf{m}.
+\]
+In multi-face scenes ($K \le 3$), the tracked subject $i^*$ maximizes bounding-box continuity relative to $\mathbf{b}_{\text{prev}}=(x_p,y_p,w_p,h_p)$:
+\[
+i^* = \arg\max_{i \in \{1,\dots,K\}} \left[ 2.0\,\mathrm{IoU}(\mathbf{b}_i, \mathbf{b}_{\text{prev}}) - 0.5\,\frac{\|\mathbf{c}_i - \mathbf{c}_{\text{prev}}\|_2}{\max(w_p, h_p, 40)} + 0.45\,\frac{A_i}{\max_j A_j} \right].
+\]
+
+\subsection{One-Euro Adaptive Low-Pass Filter}
+To attenuate high-frequency landmark/blendshape jitter without blurring rapid micro-expressions, let $\alpha(f_c, \Delta t) = \bigl(1 + \frac{1}{2\pi f_c \Delta t}\bigr)^{-1}$. At step $t$ with AU vector $\mathbf{x}_t \in [0,1]^{17}$:
+\[
+\dot{\mathbf{x}}_t = \frac{\mathbf{x}_t - \hat{\mathbf{x}}_{t-1}}{\Delta t}, \qquad
+\hat{\dot{\mathbf{x}}}_t = \alpha(f_{d},\Delta t)\,\dot{\mathbf{x}}_t + \bigl(1 - \alpha(f_d,\Delta t)\bigr)\,\hat{\dot{\mathbf{x}}}_{t-1},
+\]
+\[
+\mathbf{f}_{c,t} = f_{\min} + \beta\,|\hat{\dot{\mathbf{x}}}_t|, \qquad
+\hat{\mathbf{x}}_t = \alpha(\mathbf{f}_{c,t},\Delta t) \odot \mathbf{x}_t + \bigl(1 - \alpha(\mathbf{f}_{c,t},\Delta t)\bigr) \odot \hat{\mathbf{x}}_{t-1},
+\]
+with defaults $f_{\min}=1.6\text{ Hz}$, $\beta=0.16$, $f_d=1.0\text{ Hz}$. Velocity is $\mathbf{v}_t = (\hat{\mathbf{x}}_t - \hat{\mathbf{x}}_{t-1}) / \Delta t$.
+
+\subsection{FACS Action Units, Asymmetry, Gaze, Lip Oscillation, \& Tongue Score}
+Nine bilateral ARKit blendshape pairs yield instantaneous facial asymmetry index:
+\[
+A_{\text{asym}} = \frac{1}{9}\sum_{k=1}^{9} |L_k - R_k|.
+\]
+Gaze aversion combines horizontal and vertical eye-look blendshapes:
+\[
+g_{\text{aversion}} = \operatorname{clip}\!\left(\sqrt{
+\left(\frac{|I_L - O_L| + |I_R - O_R|}{2}\right)^2 +
+\left(\frac{|U_L - D_L| + |U_R - D_R|}{2}\right)^2
+},\; 0,\; 1\right).
+\]
+Over a $0.7\text{ s}$ window of lip aperture $a_{\text{lip}}(t)$, speaking oscillation vs.\ static open mouth is separated via:
+\[
+m_{\text{lip}}(t) = \sigma\!\bigl(a_{\text{lip}}\bigr) + 0.5\,\overline{|\Delta a_{\text{lip}}|}.
+\]
+Inside the inner-lip polygon $\Omega_{\text{lip}}$ (when open ratio $\|\mathbf{p}_{14}-\mathbf{p}_{13}\|_2 / \mathrm{IOD} \ge 0.045$), tongue tissue fraction in $\mathrm{YC_rC_b}$ space detects oral protrusion while ignoring dark oral void and white teeth:
+\[
+f_{\text{tongue}} = \frac{\bigl|\{(x,y)\in\Omega_{\text{lip}} : 60 \le Y \le 230,\; C_r \ge 140,\; 85 \le C_b \le 135\}\bigr|}{|\Omega_{\text{lip}}|},
+\]
+\[
+s_{\text{tongue}} = \max\!\left(s_{\text{closed}},\; \operatorname{clip}\!\left(\frac{f_{\text{tongue}} - 0.18}{0.45},\; 0,\; 1\right)\right).
+\]
+
+\subsection{Per-Eye Ocular Baselines, Blink Duration, \& Sleepiness (\texorpdfstring{$\mathrm{PERCLOS}$}{PERCLOS})}
+Resting left/right blink baselines track via slow EMA ($b_{L,t} = 0.992\,b_{L,t-1} + 0.008\,\text{blink}_L$, unless a calibrated offset is given), yielding baseline-subtracted closure $\Delta_L = \max(0, \text{blink}_L - b_L)$ and $\Delta_R = \max(0, \text{blink}_R - b_R)$:
+\[
+\text{blink\_pulse} = \max(\Delta_L, \Delta_R) \ge 0.32 \quad \text{(supports single-eye closure/ptosis)}.
+\]
+For rolling $20\text{ s}$ $\mathrm{PERCLOS}$, bilateral droop is $d = \min(\Delta_L, \Delta_R)$ when both eyes rest open ($b_L, b_R < 0.55$, falling back to the open eye otherwise):
+\[
+\mathrm{PERCLOS}(t) = \frac{1}{|W_{20\text{s}}|}\sum_{\tau \in W_{20\text{s}}} \mathbb{I}\bigl(d(\tau) \ge 0.38\bigr).
+\]
+
+\subsection{Eulerian Temporal Motion Magnification}
+Given Gaussian-blurred frame buffer $\{G_\sigma * I(t)\}_{t=1}^{T}$ ($T=32$) with temporal mean $\bar{I} = \frac{1}{T}\sum_t G_\sigma * I(t)$, subtle $0.8\text{--}6.0\text{ Hz}$ facial micro-motion is amplified by $\alpha=8.0$:
+\[
+I_{\text{mag}}(x,y,T) = \operatorname{clip}\!\left(I(x,y,T) + \alpha \cdot \operatorname{iFFT}_t\!\Bigl(\mathbb{I}_{\{0.8 \le f \le 6.0\}}\,\operatorname{FFT}_t\bigl(G_\sigma * I - \bar{I}\bigr)\Bigr)_{t=T},\; 0,\; 255\right).
+\]
+
+% ============================================================================
+\section{Lip-Gated Vocal Micro-Acoustics \& Mel Cepstral Features}
+\textit{Implemented in \texttt{src/nonchalant\_affect/audio/features.py}.}
+
+\subsection{Adaptive Room Noise Floor \& Lip-Motion Speaker Gate}
+Over short frames ($40\text{ ms}$, hop $20\text{ ms}$, $f_s = 16\text{ kHz}$), frame RMS and Zero-Crossing Rate ($\mathrm{ZCR}$) decide acoustic activity:
+\[
+\theta_{\text{VAD}} = \max\!\bigl(0.006,\; 2.2\,N_{\text{floor}}\bigr), \qquad \text{active} \iff (\mathrm{rms} \ge \theta_{\text{VAD}}) \land (0.005 \le \mathrm{ZCR} \le 0.45),
+\]
+where the quiet noise floor updates exponentially during non-speech via
+\[
+N_{\text{floor}} \leftarrow 0.96\,N_{\text{floor}} + 0.04\,\min(\mathrm{rms}_{\text{tail}}, 0.05).
+\]
+A speaker latch tracks lip movement ($m_{\text{lip}} \ge 0.015 \implies t_{\text{lip}} = t + 0.55\text{ s}$), tagging audio as \texttt{self\_speech} iff $t \le t_{\text{lip}}$ (otherwise \texttt{surround\_voice}, zeroing vocal tension). Live HUD meter level is:
+\[
+L_{\text{mic}} = \operatorname{clip}\!\left(\frac{20\log_{10}\max(\mathrm{rms}_{150\text{ms}}, 10^{-5}) + 55}{45},\; 0,\; 1\right).
+\]
+
+\subsection{Boersma Autocorrelation \texorpdfstring{$F_0$}{F0}, \texorpdfstring{$\mathrm{HNR}$}{HNR}, Jitter, \& Shimmer}
+On centered frame $x[n]$ multiplied by Hann window $h[n]$, normalized signal autocorrelation is divided by window autocorrelation (Boersma correction):
+\[
+r_{\text{corr}}[\tau] = \operatorname{clip}\!\left(\frac{r_x[\tau] / r_x[0]}{\max(r_h[\tau] / r_h[0],\, 0.15)},\; -1,\; 1\right).
+\]
+Searching $\tau \in [\lfloor f_s / 400 \rfloor,\, \lfloor f_s / 75 \rfloor]$, if $r_{\max} = \max_\tau r_{\text{corr}}[\tau] \ge 0.42$ at $\tau_0$, parabolic interpolation refines the fractional period lag:
+\[
+\delta = \operatorname{clip}\!\left(\frac{r[\tau_0-1] - r[\tau_0+1]}{2(r[\tau_0-1] - 2r[\tau_0] + r[\tau_0+1])},\; -0.5,\; 0.5\right), \qquad
+F_0 = \frac{f_s}{\tau_0 + \delta},
+\]
+\[
+\mathrm{HNR}_{\text{dB}} = 10\log_{10}\!\left(\frac{\operatorname{clip}(r_{\max}, 10^{-4}, 0.9999)}{1 - \operatorname{clip}(r_{\max}, 10^{-4}, 0.9999)}\right).
+\]
+Across $K \ge 4$ voiced frames with periods $T_i = 1 / F_{0,i}$ and amplitudes $A_i = \mathrm{rms}_i$:
+\begin{align*}
+\mathrm{Jitter}_{\%} &= \operatorname{clip}\!\left(\frac{100}{\overline{T}(K-1)}\sum_{i=1}^{K-1}|T_{i+1} - T_i|,\; 0,\; 15\right), \\
+\mathrm{Shimmer}_{\%} &= \operatorname{clip}\!\left(\frac{100}{\overline{A}(K-1)}\sum_{i=1}^{K-1}|A_{i+1} - A_i|,\; 0,\; 30\right).
+\end{align*}
+
+\subsection{Mel Filterbank MFCCs, \texorpdfstring{$\Delta\mathrm{MFCC}$}{Delta-MFCC}, \& Spectral Tilt}
+Frequency is warped onto the Mel scale ($f_{\text{mel}} = 2595\log_{10}(1 + f/700)$) across $M=26$ triangular filters $H_m[k]$ ($f \in [80, f_s/2]\text{ Hz}$). From active-frame power spectrum $P[k] = |X[k]|^2$, the 13 orthonormal Type-II DCT coefficients give frame MFCCs:
+\[
+E_{\text{mel}}[m] = \sum_{k} H_m[k]\,P[k], \qquad
+\mathbf{c}_t[i] = \mathrm{DCT}\text{-II}\bigl(\ln \max(\mathbf{E}_{\text{mel}}, 10^{-10})\bigr)_i, \quad i=0,\dots,12.
+\]
+Frame-to-frame spectral articulatory velocity and pressed-phonation spectral tilt are:
+\begin{align*}
+v_{\Delta\text{MFCC}} &= \operatorname{clip}\!\left(\frac{1}{8\,(K-1)}\sum_{t=1}^{K-1}\|\mathbf{c}_{t+1} - \mathbf{c}_t\|_2,\; 0,\; 1\right), \\
+T_{\text{tilt,dB}} &= \operatorname{median}\!\left(10\log_{10}\frac{\sum_{f \in [1000, 4000]} P(f) + 10^{-10}}{\sum_{f \in [100, 1000)} P(f) + 10^{-10}}\right).
+\end{align*}
+Composite base vocal tension combines jitter, noise-to-harmonics, pauses, and high-frequency spectral tilt:
+\[
+\begin{aligned}
+T_{\text{vocal,base}} = \operatorname{clip}\Bigl(&
+0.42\,\operatorname{clip}\!\left(\frac{\mathrm{Jitter}-1.2}{3.5},0,1\right)
++ 0.25\,\operatorname{clip}\!\left(\frac{12-\mathrm{HNR}}{10},0,1\right) \\
+&+ 0.23\,\operatorname{clip}\!\left(\frac{P_{\text{pause}}-0.35}{0.45},0,1\right)
++ 0.10\,\operatorname{clip}\!\left(\frac{T_{\text{tilt,dB}}+8}{16},0,1\right),\; 0,\; 1\Bigr).
+\end{aligned}
+\]
+
+% ============================================================================
+\section{Per-Subject Calibration, Profiles, \& Trimodal Affect Fusion}
+\textit{Implemented in \texttt{src/nonchalant\_affect/fusion/baseline.py}, \texttt{profiles.py}, and \texttt{inference.py}.}
+
+\subsection{MAD-Robust Calibration \& Persistent Face Embeddings}
+Over resting frames ($\text{head motion} \le 0.03$), Action Unit baseline scale uses the Median Absolute Deviation (MAD):
+\[
+\mu_{\text{AU},j} = \operatorname{median}(u_j), \qquad
+\sigma_{\text{AU},j} = \max\!\Bigl(1.4826\cdot \operatorname{median}\!\bigl(|u_j - \mu_{\text{AU},j}|\bigr),\; \sigma(u_j),\; 0.03\Bigr),
+\]
+and instant subject-relative AU $z$-scores saturate smoothly via $\tanh$:
+\[
+z_{\text{raw},j} = \frac{u_j - \mu_{\text{AU},j}}{\sigma_{\text{AU},j}}, \qquad z_j = 6.0\,\tanh\!\left(\frac{z_{\text{raw},j}}{6.0}\right).
+\]
+Resting heart rate $\mu_{\text{HR}}$ is the median of the top 50\% highest-SNR calibration samples. During verified calm frames ($\text{head motion} < 0.015$), baselines track gradual drift via EMA ($\alpha = 0.002$).
+
+For persistent user recognition (\texttt{SubjectProfileStore}), $L_2$-normalized DeepFace embeddings $\mathbf{e} \in \mathbb{R}^{512}$ match by cosine distance and update via renormalized EMA:
+\[
+d_{\cos}(\mathbf{e}_a, \mathbf{e}_b) = 1 - \frac{\mathbf{e}_a \cdot \mathbf{e}_b}{\|\mathbf{e}_a\|_2 \|\mathbf{e}_b\|_2} \le 0.55, \qquad
+\mathbf{e}_{\text{stored}} \leftarrow \frac{0.75\,\mathbf{e}_{\text{old}} + 0.25\,\mathbf{e}_{\text{new}}}{\|0.75\,\mathbf{e}_{\text{old}} + 0.25\,\mathbf{e}_{\text{new}}\|_2}.
+\]
+
+\subsection{Speaker-Relative Speech Shift \& Multimodal Fusion Scores}
+Over a $3.0\text{ s}$ AU window ($z^{\text{peak}}_j$, $z^{\text{mean}}_j$) and $3.0\text{ s}$ vocal hold:
+\[
+\text{brow} = \max(0,\, 0.55 z^{\text{peak}}_{\text{AU4}} + 0.25 z^{\text{peak}}_{\text{AU1}} + 0.20 z^{\text{peak}}_{\text{AU7}}),
+\]
+\[
+\text{restraint} = \max(0,\, 0.45 z^{\text{peak}}_{\text{AU24}} + 0.30 z^{\text{peak}}_{\text{AU23}} + 0.25 z^{\text{peak}}_{\text{AU17}}),
+\]
+\[
+\text{neg\_leak} = \max(0,\, 0.35 z^{\text{peak}}_{\text{AU15}} + 0.35 z^{\text{peak}}_{\text{AU9}} + 0.30 z^{\text{peak}}_{\text{AU10}}),
+\]
+\[
+\text{pos} = \max(0,\, 0.65 z^{\text{peak}}_{\text{AU12}} + 0.35 z^{\text{peak}}_{\text{AU6}}).
+\]
+Per-speaker vocal shifts measure semitone displacement $\Delta\text{st} = 12\log_2(F_0 / \mu_{F_0})$, jitter ratio $\mathrm{Jitter}/\mu_{\text{jit}}$, HNR drop $\mu_{\text{HNR}} - \mathrm{HNR}$, pauses, spectral tilt shift $\Delta T_{\text{tilt}} = T_{\text{tilt,dB}} - \mu_{\text{tilt}}$, and mean absolute MFCC $z$-shift:
+\[
+\Delta z_{\text{MFCC}} = \frac{1}{13}\sum_{i=0}^{12}\frac{|c_i - \mu_{c,i}|}{\max(\sigma_{c,i}, 1.5)}.
+\]
+Their bounded mean yields $T_{\text{vocal}}$.
+
+Cardiac SNR trust $\tau_{\text{SNR}} = \operatorname{clip}\!\bigl(\frac{\mathrm{SNR}_{\text{dB}} - 0.5}{3.5}, 0, 1\bigr)$ weights physiological arousal ($\Delta\mathrm{HR} = \mathrm{HR} - \mu_{\text{HR}}$, $\mathrm{HRV}_{\text{ratio}} = \mathrm{RMSSD} / \mu_{\text{RMSSD}}$):
+\[
+A_{\text{phys}} = \max(0.25, \tau_{\text{SNR}})\,\frac{w_{\text{HR}}\operatorname{clip}(\Delta\mathrm{HR}/9,0,1) + w_{\text{HRV}}\operatorname{clip}((1 - \mathrm{HRV}_{\text{ratio}})/0.35, 0, 1)}{w_{\text{HR}} + w_{\text{HRV}}}.
+\]
+When cardiac, vocal, and visual signals are active, trimodal arousal, suppression mismatch, cognitive load, and sleepiness are:
+\[
+A_{\text{tri}} = 0.50\,A_{\text{phys}} + 0.28\,T_{\text{vocal}} + 0.22\,A_{\text{vis}},
+\]
+\[
+I_{\text{supp}} = M_{\text{mask}} \cdot \bigl(0.62\,(0.55\,A_{\text{phys}} + 0.45\,T_{\text{vocal}}) + 0.38\,L_{\text{leak}}\bigr),
+\]
+where $M_{\text{mask}} = 1.0$ if mean macro AUs $< 0.18$ (else linearly damped down to $0.25$) and micro-leak factor is
+\[
+L_{\text{leak}} = \operatorname{clip}\!\left(0.40\frac{\text{restraint}}{2.5} + 0.25\frac{\text{brow}}{2.5} + 0.15\min(1,\tilde{A}_{\text{asym}}) + 0.10\,g_{\text{delta}} + 0.10\,T_{\text{vocal}},\; 0,\; 1\right).
+\]
+Cognitive load and sleepiness combine blink suppression ($B_{\text{supp}}$), ocular droop, slow blinks, yawning, and cardiac deceleration:
+\[
+\begin{aligned}
+C_{\text{load}} = \operatorname{clip}\Bigl(&0.35\min\!\left(1,\frac{z^{\text{mean}}_{\text{AU4}}}{2.5}\right)
++ 0.20\min\!\left(1,\frac{z^{\text{mean}}_{\text{AU7}}}{2.5}\right) \\
+&+ 0.15\,B_{\text{supp}} + 0.15\,A_{\text{phys}} + 0.15\,P_{\text{load}},\; 0,\; 1\Bigr),
+\end{aligned}
+\]
+\[
+\begin{aligned}
+S_{\text{sleep}} = \operatorname{clip}\Bigl(&0.42\,\frac{\mathrm{PERCLOS}-0.08}{0.28}
++ 0.25\,\frac{D_{\text{blink}}-220}{260} \\
+&+ 0.20\,\mathbb{I}_{\text{yawn}} + 0.13\max(T_{\text{microsleep}}, H_{\text{slow}}),\; 0,\; 1\Bigr).
+\end{aligned}
+\]
+
+\subsection{Calibrated 6-Class State Softmax Probabilities}
+Six unnormalized affect scores $L_c$ map to calibrated posterior probabilities via temperature-scaled softmax ($\gamma = 2.2$):
+\[
+p_c = \frac{\exp\!\bigl(2.2\,(L_c - \max_j L_j)\bigr)}{\sum_{j=1}^{6}\exp\!\bigl(2.2\,(L_j - \max_m L_m)\bigr)},
+\]
+across states $c \in \bigl\{\text{calm\_neutral},\allowbreak\; \text{subtle\_positive},\allowbreak\; \text{focused\_cognitive\_load},\allowbreak\; \text{suppressed\_stress},\allowbreak\; \text{unmasked\_tension},\allowbreak\; \text{drowsy\_fatigued}\bigr\}$.
+
+% ============================================================================
+\section{DeepFace Demography, MiniFASNet, \& Path 2 Neural Networks}
+\textit{Implemented in \texttt{face/deepface\_engine.py}, \texttt{training/ssl\_pretrain.py}, \& \texttt{training/multimodal\_model.py}.}
+
+\subsection{DeepFace Age, Gender EMA, \& Multi-Scale MiniFASNet Liveness}
+From the 101-class VGG-Face age softmax distribution $\mathbf{p}_{\text{age}} \in \Delta^{100}$ on an eye-aligned crop:
+\[
+\hat{y}_{\text{age}} = \sum_{k=0}^{100} k\,p_{\text{age},k}, \qquad
+\text{Age}_{\text{smooth}}(t) = \operatorname{median}\!\bigl\{\hat{y}_{\text{age}}(u)\bigr\}_{u \in W_7}.
+\]
+Gender confidence vector updates via EMA ($\mathbf{g}_t = 0.65\,\mathbf{g}_{t-1} + 0.35\,\mathbf{g}_{\text{obs}}$). Multi-scale presentation-attack detection averages 3-class softmax probabilities from $\mathrm{MiniFASNetV2}$ ($2.7\times$ crop, $80\times 80$) and $\mathrm{MiniFASNetV1SE}$ ($4.0\times$ crop, $80\times 80$):
+\[
+\mathbf{p}_{\text{spoof}} = \frac{1}{2}\Bigl(\operatorname{softmax}(f_{2.7\times}) + \operatorname{softmax}(f_{4.0\times})\Bigr) \in \mathbb{R}^3.
+\]
+Presentation attack warning escalates iff $\arg\max(\mathbf{p}_{\text{spoof}}) \neq 1$ and $\max(\mathbf{p}_{\text{spoof}}) \ge 0.75$, multiplying affect confidence by $0.25$ and gating off spoofed rPPG.
+
+\subsection{Self-Supervised Masked Reconstruction + InfoNCE Loss}
+Given unlabeled visual AU dynamics $X \in \mathbb{R}^{B \times 64 \times 20}$, two stochastic views $(V^{(1)}, M^{(1)})$ and $V^{(2)}$ apply scaling noise ($1 + \mathcal{U}(-0.075, 0.075)$), Gaussian jitter ($\mathcal{N}(0, 0.015^2)$), and random temporal frame masking ($p_{\text{mask}} \in \{0.22, 0.15\}$). Encoding via $\mathrm{Conv1d}\text{-}\mathrm{Transformer}$ yields token representations $H^{(1)}, H^{(2)} \in \mathbb{R}^{B \times 64 \times E}$.
+With $L_2$-normalized mean-pooled projections $\mathbf{z}_i^{(1)}, \mathbf{z}_i^{(2)} \in \mathbb{S}^{E'-1}$ and temperature $\tau = 0.2$:
+\[
+\mathcal{L}_{\text{recon}} = \frac{1}{|M^{(1)}|} \sum_{(b,t)\in M^{(1)}} \|\hat{X}_{b,t} - X_{b,t}\|_2^2,
+\]
+\[
+\mathcal{L}_{\text{InfoNCE}} = -\frac{1}{2B}\sum_{i=1}^{B}\left[
+\log\frac{\exp(\mathbf{z}_i^{(1)}\cdot \mathbf{z}_i^{(2)} / \tau)}{\sum_{j=1}^B \exp(\mathbf{z}_i^{(1)}\cdot \mathbf{z}_j^{(2)} / \tau)} +
+\log\frac{\exp(\mathbf{z}_i^{(2)}\cdot \mathbf{z}_i^{(1)} / \tau)}{\sum_{j=1}^B \exp(\mathbf{z}_i^{(2)}\cdot \mathbf{z}_j^{(1)} / \tau)}
+\right],
+\]
+\[
+\mathcal{L}_{\text{SSL}} = \mathcal{L}_{\text{recon}} + 0.25\,\mathcal{L}_{\text{InfoNCE}}.
+\]
+
+\subsection{Trimodal Cross-Attention Fusion (Path 2 Networks)}
+In \texttt{AudioConv1DEncoder} and \texttt{NonchalantMultimodalNet}, audio frames $A \in \mathbb{R}^{B \times 32 \times 10}$ pass through residual temporal 1D convolutions ($k=3$ and $k=5$), LayerNorm, and a GRU to produce acoustic tokens $T_{\text{aud}} \in \mathbb{R}^{B \times 32 \times E}$, concatenated with physiological GRU tokens $T_{\text{phys}} \in \mathbb{R}^{B \times 32 \times E}$ into context $C = [T_{\text{phys}};\, T_{\text{aud}}] \in \mathbb{R}^{B \times 64 \times E}$. Multi-head attention (4 heads) queries visual micro-expression tokens $T_{\text{vis}}$ over slower autonomic/vocal context:
+\[
+\operatorname{Attn}(Q_{\text{vis}}, K_C, V_C) = \operatorname{softmax}\!\left(\frac{T_{\text{vis}} W_Q (C W_K)^\top}{\sqrt{d_k}}\right) C W_V,
+\]
+\[
+\mathbf{h}_{\text{fused}} = \operatorname{LayerNorm}\!\Bigl(\bigl[\overline{T}_{\text{vis}};\; \overline{\operatorname{Attn}}\bigr]\Bigr) \in \mathbb{R}^{B \times 2E}.
+\]
+An MLP predicts continuous targets $(\hat{a} = \sigma(\cdot),\, \hat{v} = \tanh(\cdot),\, \hat{s} = \sigma(\cdot))$ and 5 state logits $\hat{\mathbf{y}}$ trained jointly via Huber ($\mathrm{SmoothL}_1$) and Cross-Entropy loss:
+\[
+\mathcal{L}_{\text{fusion}} = \mathrm{SmoothL}_1(\hat{a}, a) + \mathrm{SmoothL}_1(\hat{v}, v) + \mathrm{SmoothL}_1(\hat{s}, s) + 0.5\,\mathrm{CE}(\hat{\mathbf{y}}, y).
+\]
+
+\end{document}

@@ -118,6 +118,7 @@ pytest -v
 ## Further Reading & Pro Documentation
 
 - **[Pro Engineering README](docs/PRO_README.md)** — Full signal processing math, neural network architectures (`AudioConv1DEncoder`, SSL contrastive pretraining, cross-attention), GPU concurrency, and complete CLI flag reference.
+- **[Mathematical Formulas PDF (`math.pdf`)](math.pdf)** ([LaTeX source `math.tex`](math.tex)) — Complete typeset equations for rPPG, HRV, One-Euro filtering, MFCCs, fusion probabilities, and neural losses.
 - **[Kev System One Guide](docs/KEV_DECISION_GUIDE.md)** — How to run `jaredpalmer/kev` locally for live yes/no biometric decisions.
 - **[Datasets & Self-Supervised Learning Guide](docs/DATASETS_AND_SSL_GUIDE.md)** — Training with `CAS(ME)^3`, `DISFA`, `MAHNOB-HCI`, `RAVDESS`/`SAVEE`, or custom data.
 - **[Controlled Data Collection Protocol](docs/DATA_COLLECTION_PROTOCOL.md)** — Designing labeled nonchalant affect experiments.

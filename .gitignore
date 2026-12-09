@@ -13,3 +13,12 @@ models/*.task
 models/*.pt
 logs/
 *.jsonl
+
+# LaTeX build intermediates
+*.aux
+*.log
+*.toc
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
