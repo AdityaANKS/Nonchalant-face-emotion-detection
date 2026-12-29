@@ -3,10 +3,10 @@ from pathlib import Path
 import msilib as m
 from msilib import schema, sequence
 
-source = Path("dist/v0.3.1/Nonchalant").resolve()
+source = Path("dist/v0.3.2/Nonchalant").resolve()
 assert (source / "Nonchalant.exe").is_file()
-db = m.init_database("dist/v0.3.1/Nonchalant-0.3.1-x64.msi", schema, "Nonchalant 0.3.1",
-                     "{88A68CBF-6043-4A95-A71B-AB61656625EF}", "0.3.1", "Nonchalant")
+db = m.init_database("dist/v0.3.2/Nonchalant-0.3.2-x64.msi", schema, "Nonchalant 0.3.2",
+                     "{68EB3881-F9A0-4CB9-B363-30BEB34A6238}", "0.3.2", "Nonchalant")
 for name in sequence.tables:
     m.add_data(db, name, [r for r in getattr(sequence, name) if r[2] > 0])
 m.add_data(db, "Property", [("INSTALLLEVEL", "1"), ("ARPNOMODIFY", "1")])
@@ -15,7 +15,7 @@ feature = m.Feature(db, "Main", "Nonchalant", "Private desktop monitor", 1)
 root = m.Directory(db, cab, None, str(source), "TARGETDIR", "SourceDir")
 local = m.Directory(db, cab, root, "", "LocalAppDataFolder", ".")
 menu = m.Directory(db, cab, root, "", "ProgramMenuFolder", ".")
-app = m.Directory(db, cab, local, "", "APPDIR", "NONCHA~1|Nonchalant Desktop 0.3.1")
+app = m.Directory(db, cab, local, "", "APPDIR", "NONCHA~1|Nonchalant Desktop 0.3.2")
 dirs = {source: app}
 for i, path in enumerate(sorted(source.rglob("*"))):
     parent = dirs[path.parent]
@@ -27,7 +27,7 @@ for i, path in enumerate(sorted(source.rglob("*"))):
         parent.start_component(feature=feature, flags=0, keyfile=path.name)
     fileid = parent.add_file(path.name)
     if path.name == "Nonchalant.exe":
-        m.add_data(db, "Shortcut", [("StartMenu", menu.logical, "NONCHA~2|Nonchalant 0.3.1",
+        m.add_data(db, "Shortcut", [("StartMenu", menu.logical, "NONCHA~3|Nonchalant 0.3.2",
                                       parent.component, "[#" + fileid + "]", None,
                                       "Nonchalant desktop monitor", None, None, None, 1, "APPDIR")])
 cab.commit(db)

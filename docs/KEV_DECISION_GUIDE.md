@@ -7,26 +7,33 @@ This project integrates **`jaredpalmer/kev`** (System One prefill-only decision 
 ## Why Kev Fits Nonchalant Affect & Physiology
 
 1. **Prefill-only speed (`output_tokens: 0`):** Instead of generating slow conversational explanations frame-by-frame, Kev scores structured `noul` (yes/no probability), `choice` (discrete state probabilities), and `score` (severity level) criteria directly from compact numeric readings (`5 s` rolling windows or post-session summaries).
-2. **Non-blocking 30 FPS camera loop:** `AsyncKevMonitor` uses a dedicated background worker thread with single-slot state coalescing (if a new `5 s` window arrives while an HTTP call is in flight, stale pending states are replaced rather than queued). Camera capture, MediaPipe FaceLandmarker, rPPG heart rate extraction, and microphone capture never stall.
+2. **Background processing.** `AsyncKevMonitor` keeps only the latest pending window while a request is in flight. Inference shares system resources with the monitor, so frame rate and response time depend on hardware.
 3. **Zero heavy dependency footprint:** `KevDecisionClient` communicates with `/v1/systemone` over Python's standard library (`urllib.request`), keeping `.venv` lightweight and avoiding PyTorch/CUDA version conflicts.
 
 ---
 
 ## 1. Start Local `kev.serve` (Optional External Microservice)
 
-In a separate terminal with `uv` installed (recommended on GPU systems such as an RTX 5060 Laptop GPU; `kev-0.8b` runs comfortably in minimal VRAM):
+Start from the Nonchalant project root. If [Kev](https://github.com/jaredpalmer/kev) is already installed in the sibling folder, skip the clone. The server runs in its own Python environment.
 
 ```powershell
-# Light & fast (~0.8B parameters)
-uv run --extra serve python -m kev.serve --run jaredpalmer/kev-0.8b --port 8009
+# Run once from the Nonchalant root if you do not have the sibling checkout
+git clone https://github.com/jaredpalmer/kev.git ..\kev
+cd ..\kev
 
-# Or larger 4B model if you have spare VRAM
-uv run --extra serve python -m kev.serve --run jaredpalmer/kev-4b --port 8009
+# Start the local 0.8B server. Leave this terminal open.
+uv run --extra serve python -m kev.serve --run jaredpalmer/kev-0.8b --port 8009
 ```
 
 You can also connect to any TypeSafe-compatible hosted `/v1/systemone` API using `--kev-url` and `--kev-api-key`.
 
 ---
+
+For future starts use **Start Local Kev.cmd** in the Nonchalant folder. The live service binds to 127.0.0.1 on port 8009. Stop it with Ctrl+C in that terminal. **Start Full Desktop.cmd** preselects local Kev for live decisions. The standalone installer offers the same choice under **Options**.
+
+The live `check_in` choice can suggest Happy, Excited, Surprised, Focused, Calm, Tense or Tired, or return uncertain. Accepting the suggestion is optional. Neither the activity report nor the **Stop session** action requests a generated summary.
+
+Check [the local model endpoint](http://127.0.0.1:8009/v1/models) before launching another instance. On the development laptop, synthetic requests to Kev 0.8B took roughly 5–6 seconds on CPU. This measures response latency only. The service remains running when a monitoring session ends.
 
 ## 2. Live Webcam Monitoring with Kev (`monitor --kev`)
 
@@ -38,7 +45,7 @@ python -m nonchalant_affect monitor --source 0 --kev --kev-url http://127.0.0.1:
 ```
 
 CLI options on `monitor`:
-- `--kev`: Enable background System One evaluation during live capture and final summary evaluation on exit.
+- `--kev`: Enable background System One evaluation during live capture. No extra request is made on exit.
 - `--kev-url`: Base URL for `kev.serve` or `/v1/systemone` API (default: `http://127.0.0.1:8009`).
 - `--kev-model`: Model name passed in the request JSON (default: `kev-latest`).
 - `--kev-api-key`: Optional Bearer token for hosted APIs.
@@ -48,7 +55,7 @@ What gets produced:
 - **Live HUD overlay:** Displays the latest predicted `affect_state`, `concealed_tension`, `needs_break_fatigue`, and `strain_level`.
 - **`telemetry.csv` & `events.csv`:** Adds `kev_state`, `kev_concealed_tension`, and `kev_needs_break` columns to logged frames and state transitions (no photos are saved).
 - **Optional `--export-jsonl`:** Includes the `"kev"` dictionary per frame record.
-- **`kev_summary.json`:** Saved automatically in the session folder when quitting (`q`) if the final summary request succeeds.
+- **`activity.txt`** is created only when recording is enabled. The stop summary is deterministic and independent of Kev.
 
 ---
 

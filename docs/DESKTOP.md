@@ -1,10 +1,10 @@
-# Desktop monitor and validation · 0.3.1
+# Desktop monitor and validation · 0.3.2
 
 Use the Windows x64 MSI or open the portable Nonchalant.exe with its _internal folder beside it. The MSI targets the current user's LocalAppData folder and adds a Start menu shortcut. Uninstall from Windows Settings → Apps. The build is unsigned. Test on a clean Windows machine before distribution.
 
 ## Choose a launcher
 
-For an existing checkout with the full dependencies, double-click **Start Full Desktop.cmd**. It runs `.venv/Scripts/pythonw.exe -m nonchalant_affect desktop` from this folder. For a standalone build use the versioned executable or installer under `dist/v0.3.1`. If the older version is installed, the two shortcuts are separate. Choose **Nonchalant 0.3.1**.
+For an existing checkout with the full dependencies, double-click **Start Full Desktop.cmd**. It runs `.venv/Scripts/pythonw.exe -m nonchalant_affect desktop` from this folder. For a standalone build use the versioned executable or installer under `dist/v0.3.2`. If the older version is installed, the two shortcuts are separate. Choose **Nonchalant 0.3.2**.
 
 | Feature | Standalone | Full project |
 |---|---|---|
@@ -26,11 +26,25 @@ For an existing checkout with the full dependencies, double-click **Start Full D
 5. If you want to teach the app, select your actual feeling. Undo removes the most recent label. The app compares six normalized features with earlier examples. It shows a separate personal hint only if the three closest examples agree and each falls within Euclidean distance 0.3. The threshold is experimental. The base classifier and resting baseline never train on predicted feelings. Voice on and off may produce different matches.
 6. Stop the session before leaving. The latest preview replaces any pending frame in memory, so display lag cannot create an unbounded queue.
 
+## How do you feel?
+
+Check-ins unlock after calibration when a single face is visible. Pulse dropouts do not disable the buttons. Pick **Calm**, **Happy**, **Focused** or **Tired** immediately. **More** offers 20 choices and a custom label up to 32 characters. **Undo** removes the last selection. A short cooldown prevents double clicks.
+
+![Check-in choices](feelings.png)
+
+Local Kev can suggest one label from live observations. A suggestion is a prompt for reflection, not a determination of emotion. A fresh suggestion appears beside the feedback controls with a **Use** button. If Kev is offline, returns an uncertain result, or its response is more than eight seconds old, the suggestion stays hidden. Manually choosing a label never requires Kev. Check-ins and Kev decisions stay out of the activity summary.
+
+## Session summary
+
+Press **Stop session** or close the live monitor. After the camera and mic are released a review shows activity counts, observed time, mean pulse, coverage and up to 12 recent events. **Done** returns to setup, or closes the app if you were exiting. **Last summary** reopens the last review until you start another session. There is no model call to generate this report. The same text report prints when the classic monitor stops. Opt-in recording adds `activity.txt` alongside the existing research summaries.
+
+The counter uses the analysis clock, independent of the display refresh. It combines slight and strong smiles into one action, requires 120 ms of activity except for short blinks, and merges brief classification gaps under 180 ms. Episodes end when face tracking is lost. A frame gap over half a second counts as unobserved time. Simultaneous actions can overlap. Mean pulse weights valid estimates by time. The report summarizes observed signals and does not infer intent. Face tracking itself uses MediaPipe.
+
 ## Privacy and deletion
 
-Desktop processing starts with Kev, DeepFace identity matching, demographic models and session archiving disabled. **Options** lets you opt in. Kev receives derived observations at 127.0.0.1:8009. The separate server must be started independently. DeepFace may download missing model weights.
+Standalone desktop processing starts with Kev, DeepFace identity matching, demographic models and session archiving disabled. The project launcher preselects local Kev. Clear its checkbox under Options to disable live requests. **Options** lets you opt in. Kev receives derived observations at 127.0.0.1:8009. The separate server must be started independently. DeepFace may download missing model weights.
 
-Enabled session recording writes plaintext telemetry including facial actions, events and summaries to `%LOCALAPPDATA%\Nonchalant\sessions`. Use **Mark** during a recorded session to insert a marker. Enabled profile matching uses `%LOCALAPPDATA%\Nonchalant\profiles.dpapi`. Entering a name enrolls or updates an embedding and baseline. Exit the app before removing those files. Delete feedback only removes feedback. The Windows **Remember feedback** option stores up to 500 timestamped labels and feature vectors at `%LOCALAPPDATA%\Nonchalant\feedback.dpapi`. It uses Windows user-bound DPAPI. Expired records are pruned on app launch, when loaded and hourly while running. Programs running as the same Windows user may access that data. **Delete feedback** clears both stored and current desktop labels. Uninstalling the app may leave feedback behind.
+Enabled session recording writes plaintext telemetry including facial actions, events and summaries to `%LOCALAPPDATA%\Nonchalant\sessions`. Use **Mark** to insert a timestamp in the summary, even with recording off. Enabled profile matching uses `%LOCALAPPDATA%\Nonchalant\profiles.dpapi`. Entering a name enrolls or updates an embedding and baseline. Exit the app before removing those files. Delete feedback only removes feedback. The Windows **Remember feedback** option stores up to 500 timestamped labels and feature vectors at `%LOCALAPPDATA%\Nonchalant\feedback.dpapi`. It uses Windows user-bound DPAPI. Expired records are pruned on app launch, when loaded and hourly while running. Programs running as the same Windows user may access that data. **Delete feedback** clears both stored and current desktop labels. Uninstalling the app may leave feedback behind.
 
 CLI profile matching requires `--profiles`. Enrollment requires `--profile-name NAME`. The Windows default is `data/subject_profiles.dpapi`. A legacy `--profile-db data/subject_profiles.json` remains plaintext. On other operating systems use an explicit JSON path only if that storage is acceptable. No migration or deletion of existing files occurs. Close the CLI and remove the chosen profile file to erase all its profiles. Separately remove any CLI session and export files you chose to create. Check whether your folder syncs to OneDrive. The desktop deletion control never touches CLI files or backups.
 

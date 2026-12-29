@@ -1,16 +1,20 @@
 # Nonchalant Face Emotion Detection & Pulse Reader
 
-**Nonchalant 0.3.1** is a local webcam monitor for facial movements, blink trends and estimated pulse. Optional microphone analysis adds voice cues. The experimental labels are hypotheses for personal reflection. They cannot establish someone's feelings, honesty or health.
+**Nonchalant 0.3.2** is a local webcam monitor for facial movements, blink trends and estimated pulse. Optional microphone analysis adds voice cues. The experimental labels are hypotheses for personal reflection. They cannot establish someone's feelings, honesty or health.
 
 ## Windows desktop
 
-**With the full project environment**, double-click [Start Full Desktop.cmd](Start%20Full%20Desktop.cmd). This launcher uses the project's Python environment, including optional DeepFace and PyTorch models. Open **Options** before starting to choose modules. Use **Live details** during a session for measurements, evidence and optional model results.
+**With the full project environment**, double-click [Start Full Desktop.cmd](Start%20Full%20Desktop.cmd). This launcher uses the project's Python environment and preselects local Kev for live decisions. You can switch it off in Options. DeepFace and PyTorch models are optional. Open **Options** before starting to choose modules. Use **Live details** during a session for measurements, evidence and optional model results.
 
-**For standalone use**, open `dist/v0.3.1/Nonchalant-0.3.1-x64.msi` and launch **Nonchalant 0.3.1** from Start, or open `dist/v0.3.1/Nonchalant/Nonchalant.exe` with its entire folder. The lightweight package omits PyTorch and DeepFace. These are local build outputs. See the [build and validation guide](docs/DESKTOP.md) for source checkouts.
+**For standalone use**, open `dist/v0.3.2/Nonchalant-0.3.2-x64.msi` and launch **Nonchalant 0.3.2** from Start, or open `dist/v0.3.2/Nonchalant/Nonchalant.exe` with its entire folder. The lightweight package omits PyTorch and DeepFace. These are local build outputs. See the [build and validation guide](docs/DESKTOP.md) for source checkouts.
 
 ![Desktop setup with the camera off](docs/desktop-setup.png)
 
-Choose camera 0 and Auto, then press **Start session**. Facial actions appear immediately. Baseline learning runs for about 20 seconds in the background. Movement can interrupt pulse estimates while facial tracking continues. Select a feeling to label a reliable moment. **Stop session** releases the sensors and clears temporary observations. Feedback retention is opt-in.
+Choose camera 0 and Auto, then press **Start session**. Facial actions appear immediately. Baseline learning runs for about 20 seconds in the background. Movement can interrupt pulse estimates while facial tracking continues. Choose **Happy** directly or open **More** for 20 feelings and a custom label. If local Kev suggests a feeling, only **Use** adds that suggestion to your feedback. **Stop session** releases the sensors and opens a summary with action counts, observed durations, recent events, tracked time and usable pulse time. **Last summary** reopens it until the next session. The summary requires no AI call.
+
+![Example session summary from synthetic observations](docs/session-review.png)
+
+The sample above uses generated inputs. The desktop and CLI use the same counting rules. Feedback retention is opt-in.
 
 > **Looking for the deep math, neural network architecture & DSP internals?**
 > Read the detailed **[Pro Engineering README (`docs/PRO_README.md`)](docs/PRO_README.md)** for the full technical breakdown (rPPG bandpass equations, One-Euro filters, Eye-Line Alignment, `AudioConv1DEncoder`, SSL contrastive pretraining, and CUDA GPU threading)!
@@ -59,6 +63,10 @@ For training or session extraction, install `.[training]`. For the full test sui
 
 The monitor starts with camera analysis only. Add `--audio` for the microphone, `--deepface` for optional anti-spoofing, `--age-gender` for demographic models, or `--kev` to send summaries to the configured Kev URL. The CLI may download missing models. The packaged desktop works offline. The CLI `--all` preset selects magnification, exposure lock and an available fusion checkpoint. It does not grant these permissions.
 
+## Local Kev
+
+After setting up the sibling Kev checkout, open **Start Local Kev.cmd** once per reboot or whenever the server is stopped. Leave it running and open **Start Full Desktop.cmd**. The desktop can work without Kev. The optional service processes live observations on localhost and never writes your check-in labels. See [Kev setup](docs/KEV_DECISION_GUIDE.md).
+
 ## Classic full monitor command
 
 Paste this in PowerShell from the project root to use the OpenCV view, microphone, liveness, age and gender estimates, profile matching, session files and local Kev. This sends observations to the configured local Kev service and writes plaintext telemetry. Omit `--kev` if the server is unavailable. Use `--profile-name myname` to enroll a new profile. The default encrypted CLI profile path differs from the older JSON file and from desktop storage.
@@ -98,7 +106,7 @@ Don't need every feature at once? Pick the exact command you want:
 
 ### Privacy
 
-The desktop stores no session files. Optional desktop feedback is encrypted for your Windows account and expires on the next cleanup after 30 days. Use **Delete feedback** to remove it immediately.
+The desktop stores no session files by default. Enabling session saving adds a plaintext activity.txt report. Optional desktop feedback is encrypted for your Windows account and expires on the next cleanup after 30 days. Use **Delete feedback** to remove it immediately.
 
 The CLI writes **plaintext** numeric logs only with `--save-session`, `--session-dir` or explicit `--export-jsonl`. Keep these outside cloud-synced folders if local-only storage matters. The separate `collect` command records video and adds raw microphone audio with `--audio`. Only record consenting participants.
 

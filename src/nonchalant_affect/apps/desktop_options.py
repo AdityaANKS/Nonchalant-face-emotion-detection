@@ -1,5 +1,6 @@
 """Optional analysis modules and details for the live desktop monitor."""
 from datetime import datetime
+import os
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -36,6 +37,7 @@ class Options(QDialog):
             box.setEnabled(available)
             self.flags[key] = box
             layout.addWidget(box)
+        self.flags["kev_enabled"].setChecked(os.environ.get("NONCHALANT_LOCAL_KEV") == "1")
         self.name = QLineEdit()
         self.name.setPlaceholderText("Optional name to enroll or update an encrypted profile")
         self.name.setEnabled(False)

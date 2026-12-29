@@ -18,25 +18,7 @@ from nonchalant_affect.apps.desktop_options import Options, details
 from nonchalant_affect.apps.desktop_worker import Monitor, model_path
 from nonchalant_affect.apps.insights import Feedback, features
 
-STYLE = """
-QWidget {background:#f3f6f7;color:#173743;font:10pt "Segoe UI";}
-QFrame#card {background:white;border:1px solid #dfe8e9;border-radius:14px}
-QLabel, QCheckBox {background:transparent}
-QCheckBox::indicator {background:white;border:1px solid #719099;border-radius:4px;width:14px;height:14px}
-QCheckBox::indicator:checked {background:#008777;border:3px double white}
-QLabel#title {font:700 21pt "Segoe UI";color:#123444}
-QLabel#small {color:#53707b;font:600 9pt "Segoe UI"}
-QLabel#number {font:600 19pt "Segoe UI"}
-QLabel#camera {background:#102f3e;color:#c1dadc;border-radius:10px;font:12pt "Segoe UI"}
-QLabel#teal {color:#007664;font:600 11pt "Segoe UI"}
-QPushButton,QComboBox,QSpinBox {background:#fff;border:1px solid #c7d7dc;border-radius:7px;padding:7px 11px}
-QPushButton:hover {background:#e6f4f1}
-QPushButton#primary {background:#007965;color:white;font-weight:bold;padding:9px 20px}
-QPushButton#primary:hover {background:#005c50}
-QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled {color:#879da6;background:#edf2f3}
-QProgressBar {background:#e3eeef;border:none;border-radius:3px;max-height:6px}
-QProgressBar::chunk {background:#00a38a;border-radius:3px}
-"""
+from nonchalant_affect.apps.desktop_style import STYLE, Mark, Preview, ReviewDialog, FeelingDialog, FEELINGS
 
 
 class Trend(QWidget):
@@ -49,10 +31,14 @@ class Trend(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         for i in range(3):
-            painter.setPen(QColor("#dae7ea"))
+            painter.setPen(QColor("#303741"))
             y = 5 + i * (self.height() - 10) // 2
             painter.drawLine(0, y, self.width(), y)
-        painter.setPen(QPen(QColor("#008c77"), 2.5))
+        painter.setPen(QPen(QColor("#96e4d0"), 2.5))
+        if not any(self.values):
+            painter.setPen(QColor("#aeb9c5"))
+            painter.drawText(self.rect(), Qt.AlignCenter, "Waiting for pulse readings")
+            return
         prev = None
         for i, bpm in enumerate(self.values):
             if bpm is None:
@@ -87,7 +73,9 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Nonchalant  •  Private monitor")
-        self.resize(1040, 735)
+        self.resize(1110, 760)
+        self.report = self.dialog = None
+        self.saved = False
         self.setStyleSheet(STYLE)
         self.worker = self.vector = None
         self.feedback = Feedback()
@@ -98,10 +86,19 @@ class Window(QWidget):
         root.setContentsMargins(24, 18, 24, 20)
         root.setSpacing(12)
         header = QHBoxLayout()
+        header.addWidget(Mark())
+        header.addSpacing(4)
         header.addWidget(label("Nonchalant", "title"))
+        header.addSpacing(12)
+        header.addWidget(label("  /   LIVE MONITOR", "mono"))
         header.addStretch()
         self.status = label("Offline   /   Camera off", "teal")
         header.addWidget(self.status)
+        self.review_button = QPushButton("Last summary")
+        self.review_button.clicked.connect(self.show_review)
+        self.review_button.hide()
+        header.addSpacing(10)
+        header.addWidget(self.review_button)
         root.addLayout(header)
 
         setup = QHBoxLayout()
@@ -116,6 +113,7 @@ class Window(QWidget):
         self.options = Options(self, self.path.parent)
         self.configure = QPushButton("Options")
         self.configure.clicked.connect(self.options.exec)
+        self.options.finished.connect(self.update_privacy)
         self.start = QPushButton("Start session")
         self.start.setObjectName("primary")
         self.start.clicked.connect(self.toggle)
@@ -133,14 +131,15 @@ class Window(QWidget):
         root.addLayout(grid, 1)
         preview, left = card()
         grid.addWidget(preview, 0, 0)
-        self.info = label("SETUP    /    CAMERA PREVIEW", "small")
+        self.info = label("CAMERA PREVIEW", "mono")
         left.addWidget(self.info)
-        self.view = label("", "camera")
+        self.view = Preview()
+        self.view.setObjectName("camera")
         self.view.setAlignment(Qt.AlignCenter)
         self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.view.setMinimumSize(370, 210)
         left.addWidget(self.view, 1)
-        self.activity = label("", "teal")
+        self.activity = label("", "action")
         self.activity.setWordWrap(True)
         left.addWidget(self.activity)
         self.recent = label("", "small")
@@ -156,7 +155,7 @@ class Window(QWidget):
         self.tabs.addTab(signals, "Overview")
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
-        self.details.setStyleSheet("background:white;padding:8px;border:0")
+        self.details.setPlaceholderText("Waiting for data")
         self.tabs.addTab(self.details, "Live details")
         grid.addWidget(self.tabs, 0, 1)
         right.addWidget(label("SIGNAL CHECK", "small"))
@@ -188,17 +187,21 @@ class Window(QWidget):
         row = QHBoxLayout()
         self.tags = []
         row.addWidget(label("How do you feel?", "teal"))
-        for name in ("Calm", "Focused", "Tense", "Tired"):
+        for name in ("Calm", "Happy", "Focused", "Tired"):
             tag = QPushButton(name)
             tag.clicked.connect(lambda checked=False, text=name: self.record(text))
             self.tags.append(tag)
             row.addWidget(tag)
+        self.more = QPushButton("More…")
+        self.more.clicked.connect(self.more_feelings)
+        self.tags.append(self.more)
+        row.addWidget(self.more)
         undo = QPushButton("Undo")
         undo.clicked.connect(self.undo)
         row.addWidget(undo)
         row.addStretch()
         self.mark = QPushButton("Mark")
-        self.mark.setToolTip("Mark an event when session saving is enabled")
+        self.mark.setToolTip("Add a timestamp to the session summary")
         self.mark.clicked.connect(self.mark_event)
         row.addWidget(self.mark)
         self.reset = QPushButton("Recalibrate")
@@ -209,7 +212,16 @@ class Window(QWidget):
         row.addWidget(clear)
         bottom.addLayout(row)
         self.note = label("", "small")
-        bottom.addWidget(self.note)
+        self.suggestion = QPushButton()
+        self.suggestion.setObjectName("suggest")
+        self.suggestion.setToolTip("Record this suggestion only if it matches how you feel.")
+        self.suggestion.clicked.connect(self.accept_suggestion)
+        self.suggestion.hide()
+        footer = QHBoxLayout()
+        self.note.setWordWrap(True)
+        footer.addWidget(self.note, 1)
+        footer.addWidget(self.suggestion)
+        bottom.addLayout(footer)
         self.privacy = label("", "small")
         root.addWidget(self.privacy)
         self.timer = QTimer(self)
@@ -230,27 +242,35 @@ class Window(QWidget):
         except Exception:
             self.note.setText("Stored feedback could not be read. Delete it or use session-only feedback.")
 
+    def update_privacy(self):
+        kev = "Local Kev selected    /    " if self.options.flags["kev_enabled"].isChecked() else ""
+        saving = self.options.flags["save_session"].isChecked()
+        self.privacy.setText(kev + ("Session recording selected" if saving else "Session summary stays in memory"))
+
     def idle(self):
-        self.view.setText("Find even light and sit comfortably.\n\nChoose your camera, then start a session.\nFacial actions appear as soon as tracking starts.")
-        self.info.setText("SETUP    /    CAMERA PREVIEW")
-        self.calibration.setText("Baseline learning runs in the background.")
-        self.privacy.setText("Private by default    /    See Options for recording and models    /    Estimates cannot determine feelings.")
+        self.view.setText("Camera off")
+        self.info.setText("CAMERA PREVIEW")
+        self.calibration.setText("Baseline learning starts automatically.")
+        self.update_privacy()
         self.activity.setText("Facial activity")
-        self.recent.setText("Recent actions will appear here.")
+        self.recent.setText("Smiles, blinks and other actions appear here as you move.")
         self.details.setPlainText("Start a session to inspect facial movement, pulse, voice and model output.")
         self.history = deque(maxlen=3)
         self.previous_actions = ()
         self.last_details = -1
         self.mark.setEnabled(False)
+        self.suggestion.hide()
+        self.pending_feeling = None
+        self.tabs.setCurrentIndex(0)
         self.progress.setValue(0)
         self.trend.values.clear()
         self.trend.update()
         self.last_sample = self.last_feedback = -100
-        self.state.setText("Waiting for your baseline")
-        self.cues.setText("Facial movement, pulse and optional voice cues will appear here.")
-        self.quality.setText("Ready when you are")
-        self.tip.setText("Use Auto to adapt processing to your laptop.")
-        self.note.setText("Feedback is temporary unless you opt in. Saved labels and scores are encrypted for this Windows account.")
+        self.state.setText("No observations yet")
+        self.cues.setText("Open Live details for individual signals and measurements.")
+        self.quality.setText("Ready to start")
+        self.tip.setText("Choose a camera and use even lighting.")
+        self.note.setText("Labels are temporary by default. Saved feedback is encrypted for this Windows account.")
         self.status.setText("Offline   /   Camera off")
         for n in self.numbers:
             n.setText("—")
@@ -269,10 +289,12 @@ class Window(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Cannot load feedback", str(exc))
             return
+        self.report = None
+        self.review_button.hide()
         cfg = self.options.settings()
         self.worker = Monitor(self.camera.currentIndex(), self.preset.currentText().lower(), self.audio.isChecked(), **cfg)
         self.configure.setEnabled(False)
-        self.mark.setEnabled(cfg["save_session"])
+        self.mark.setEnabled(True)
         self.privacy.setText("    /    ".join([
             "Saving telemetry" if cfg["save_session"] else "Session recording off",
             "Local Kev on" if cfg["kev_enabled"] else "Kev off",
@@ -293,19 +315,37 @@ class Window(QWidget):
         QMessageBox.warning(self, "Monitor stopped", msg)
 
     def stopped(self):
+        self.report = self.worker.review
         folder = self.worker.options.get("session_dir")
         self.configure.setEnabled(True)
         self.worker.deleteLater()
         self.worker = None
         self.feedback = Feedback()
         self.idle()
-        if folder and (folder / "summary.json").exists():
+        self.saved = bool(folder and (folder / "activity.txt").exists())
+        if self.saved:
             self.privacy.setText(f"Session saved in {folder}")
         self.start.setText("Start session")
         for widget in (self.camera, self.preset, self.audio, self.start):
             widget.setEnabled(True)
         self.remember.setEnabled(sys.platform == "win32")
         self.remember.setChecked(False)
+        if self.report is not None and self.report.start is not None:
+            self.review_button.show()
+            self.show_review()
+        elif self.closing:
+            self.close()
+
+    def show_review(self):
+        if self.report is None or self.dialog is not None:
+            return
+        self.dialog = ReviewDialog(self, self.report, self.saved)
+        self.dialog.finished.connect(self.review_closed)
+        self.dialog.open()
+
+    def review_closed(self, result):
+        self.dialog.deleteLater()
+        self.dialog = None
         if self.closing:
             self.close()
 
@@ -329,11 +369,24 @@ class Window(QWidget):
             self.trend.values.clear()
             self.trend.update()
 
-    def record(self, name):
-        if self.vector is None or monotonic() - self.last_feedback < 3:
+    def more_feelings(self):
+        sample = self.vector
+        session = self.worker
+        dialog = FeelingDialog(self)
+        if dialog.exec() and self.worker is session and session is not None:
+            self.record(dialog.choice, sample)
+        dialog.deleteLater()
+
+    def accept_suggestion(self):
+        if self.pending_feeling:
+            self.record(self.pending_feeling)
+
+    def record(self, name, sample=None):
+        vector = self.vector if sample is None else sample
+        if vector is None or monotonic() - self.last_feedback < 3:
             return
         try:
-            self.feedback.add(name, self.vector)
+            self.feedback.add(name, vector)
             self.last_feedback = monotonic()
         except Exception as exc:
             self.error(str(exc))
@@ -359,7 +412,11 @@ class Window(QWidget):
             return
         image, step, (quality, tip), mode, fps, now = self.worker.frames.pop()
         self.view.setPixmap(QPixmap.fromImage(image.scaled(self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)))
-        self.status.setText("●  Camera on   /   Mic " + ("on" if self.audio.isChecked() else "off"))
+        kev = ""
+        if self.worker.options.get("kev_enabled"):
+            result = self.worker.kev
+            kev = "   /   Kev " + ("waiting" if result is None else "local" if result.ok else "offline")
+        self.status.setText("●  Camera on   /   Mic " + ("on" if self.audio.isChecked() else "off") + kev)
         self.info.setText(f"LIVE    /    {mode.upper()}    /    {fps:.0f} FPS    /    {int(now//60):02}:{int(now%60):02}")
         self.quality.setText(quality)
         self.tip.setText(tip)
@@ -395,7 +452,17 @@ class Window(QWidget):
             scroll.setValue(position)
             self.last_details = now
         usable = bool(step and step.face_obs.detected and not step.roi.occluded)
-        self.vector = features(step) if ready and valid and usable else None
+        self.vector = features(step) if ready and usable else None
+        self.pending_feeling = None
+        kev = self.worker.kev
+        if self.vector is not None and kev and kev.ok and 0 <= now - kev.timestamp <= 8:
+            candidate = kev.choices.get("check_in", "").title()
+            if candidate in FEELINGS:
+                self.pending_feeling = candidate
+        self.suggestion.setVisible(bool(self.pending_feeling))
+        if self.pending_feeling:
+            self.suggestion.setText(f"Kev suggests {self.pending_feeling}   ·   Use")
+            self.suggestion.setEnabled(monotonic() - self.last_feedback >= 3)
         for tag in self.tags:
             tag.setEnabled(self.vector is not None and monotonic() - self.last_feedback >= 3)
         if ready and usable:
@@ -407,7 +474,11 @@ class Window(QWidget):
             self.state.setText("Facial tracking" if usable else "Waiting for a clear face")
             self.cues.setText("Actions are shown under the preview. See Live details for individual measurements.")
         match = self.feedback.recall(self.vector) if self.vector else None
-        hint = f"Similar to your past ‘{match}’ reports" if match else "Label a moment when the signal is good."
+        hint = f"Similar to your past ‘{match}’ reports" if match else "Choose More for additional feelings."
+        if not ready:
+            hint = "Feedback unlocks after baseline learning."
+        elif self.feedback.rows:
+            hint = f"Last label: {self.feedback.rows[-1][1]}   /   {hint}"
         storage = "Encrypted" if self.feedback.path else "Session only"
         self.note.setText(f"{storage}   /   {len(self.feedback.rows)} labels   /   {hint}")
 
@@ -415,6 +486,7 @@ class Window(QWidget):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
     window = Window()
     if "--self-test" in sys.argv:
         from nonchalant_affect.apps.live_monitor import FacialDetector, AffectPipelineSession

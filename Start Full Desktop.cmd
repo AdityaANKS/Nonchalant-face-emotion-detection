@@ -6,5 +6,6 @@ if not exist ".venv\Scripts\pythonw.exe" (
     pause
     exit /b 1
 )
+set "NONCHALANT_LOCAL_KEV=1"
 set "PYTHONPATH=%CD%\src"
 start "" ".venv\Scripts\pythonw.exe" -m nonchalant_affect desktop

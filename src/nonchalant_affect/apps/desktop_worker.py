@@ -25,6 +25,7 @@ class Monitor(QThread):
         self.reset = self.marker = False
         self.last_display = -1
         self.kev = self.gpu = None
+        self.review = None
         self.hidden = False
 
     def run(self):

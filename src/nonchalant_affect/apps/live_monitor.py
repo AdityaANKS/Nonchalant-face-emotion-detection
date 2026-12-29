@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 from nonchalant_affect.apps.performance import Governor
-from nonchalant_affect.apps.activity import headline
+from nonchalant_affect.apps.activity import actions, headline
+from nonchalant_affect.apps.session_review import SessionReview
+from nonchalant_affect.apps.insights import guidance
 import json
 import math
 from pathlib import Path
@@ -20,9 +22,7 @@ from nonchalant_affect.audio.features import SubtleVocalAnalyzer, VocalMetrics
 from nonchalant_affect.config import DeepFaceConfig, PipelineConfig, SystemOneConfig
 from nonchalant_affect.decision.kev_client import (
     AsyncKevMonitor,
-    KevDecisionClient,
     KevDecisionResult,
-    format_summary_state,
     format_window_state,
 )
 from nonchalant_affect.face.action_units import (
@@ -841,6 +841,9 @@ def run_live_monitor(
 ) -> None:
     """Launch live webcam/video monitor with zero-photo archiving, DeepFace, & optional GPU fusion."""
     governor = Governor(preset)
+    review = SessionReview()
+    if desktop is not None:
+        desktop.review = review
 
     cfg = PipelineConfig()
     cfg.calibration.duration_seconds = float(calibration_seconds)
@@ -864,9 +867,10 @@ def run_live_monitor(
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_fh = log_path.open("w", encoding="utf-8")
 
-    archiver: Optional[SessionArchiver] = None
+    archiver = None
+    recorded = False
     if save_session:
-        from nonchalant_affect.apps.session_archive import SessionArchiver, format_summary_text
+        from nonchalant_affect.apps.session_archive import SessionArchiver
         sdir = Path(session_dir) if session_dir else (Path("data/live_sessions") / f"session_{time.strftime('%Y%m%d_%H%M%S')}")
         archiver = SessionArchiver(sdir)
 
@@ -920,6 +924,7 @@ def run_live_monitor(
         model=kev_model,
         api_key=kev_api_key,
         eval_interval_s=float(kev_interval_s),
+        timeout_s=12.0 if kev_url.rstrip("/") == "http://127.0.0.1:8009" else 2.5,
     )
     kev_worker: Optional[AsyncKevMonitor] = AsyncKevMonitor(kev_cfg) if kev_enabled else None
     if kev_worker is not None:
@@ -992,6 +997,7 @@ def run_live_monitor(
                         desktop.reset = False
                     blocked = multiple
                     if blocked:
+                        review.observe(ts, (), False)
                         desktop.present(frame_rgb, None, governor, ts, 0, None, None, None)
                         frame_idx += 1
                         continue
@@ -1060,7 +1066,7 @@ def run_live_monitor(
                     kev_est_ring.append(step.estimate)
                     while kev_est_ring and (ts - kev_est_ring[0].timestamp) > kev_cfg.state_window_seconds:
                         kev_est_ring.popleft()
-                    if step.is_calibrated:
+                    if step.is_calibrated and latest_face_visible and step.face_obs.tracked_faces_count == 1:
                         state_txt = format_window_state(
                             list(kev_est_ring),
                             session.baseline,
@@ -1073,9 +1079,12 @@ def run_live_monitor(
                             pause_ratio=(step.vocal.pause_ratio if step.vocal is not None else 0.0),
                             spectral_tilt_db=(step.vocal.spectral_tilt_db if step.vocal is not None else None),
                             mfcc_delta_norm=(step.vocal.mfcc_delta_norm if step.vocal is not None else 0.0),
+                            observed_actions=actions(step),
                         )
                         kev_worker.submit_if_due(ts, state_txt)
                     latest_kev = kev_worker.latest()
+                    if latest_kev and latest_kev.timestamp < ignore_before:
+                        latest_kev = None
 
                 if gpu_model is not None and gpu_device is not None:
                     vf, pf, af = step_to_feature_vectors(step, session.baseline)
@@ -1161,6 +1170,7 @@ def run_live_monitor(
                 fps_ema = inst_fps if fps_ema is None else (0.9 * fps_ema + 0.1 * inst_fps)
 
                 manual_marker = False
+                quit_requested = False
                 if desktop is not None:
                     desktop.present(frame_rgb, step, governor, ts, fps_ema, magnifier, latest_kev, gpu_note)
                     manual_marker = desktop.marker
@@ -1182,13 +1192,19 @@ def run_live_monitor(
                     cv2.imshow("Nonchalant Affect + rPPG + Voice (q=quit, r=recal, m=mark)", hud)
                     key = cv2.waitKey(1) & 0xFF
                     if key == ord("q"):
-                        break
+                        quit_requested = True
                     if key == ord("r"):
                         session.recalibrate()
                     if key == ord("m"):
                         manual_marker = True
 
+                visible = step.face_obs.detected and step.face_obs.tracked_faces_count == 1
+                pulse_ok = (visible and step.pulse is not None and guidance(
+                    step, frame_rgb.shape[1], frame_rgb[::12, ::12].mean()
+                )[0] == "Good")
+                review.observe(ts, actions(step), visible, step.estimate.hr_bpm if pulse_ok else None, manual_marker)
                 if archiver is not None:
+                    recorded = True
                     archiver.record_frame(
                         step=step,
                         baseline=session.baseline,
@@ -1198,6 +1214,8 @@ def run_live_monitor(
                     )
 
                 frame_idx += 1
+                if quit_requested:
+                    break
     finally:
         if deepface_worker is not None:
             if desktop is None:
@@ -1229,25 +1247,9 @@ def run_live_monitor(
                 gender_label=latest_df.gender,
                 threshold=df_cfg.recognition_threshold,
             )
+        if review.start is not None and desktop is None:
+            print(review.text())
         if archiver is not None and latest_session is not None:
-            summary = archiver.finalize(latest_session.baseline)
-            if desktop is None:
-                print(format_summary_text(summary))
-            if kev_enabled:
-                kev_final = KevDecisionClient(kev_cfg).decide(format_summary_state(summary))
-                if kev_final.ok:
-                    (archiver.session_dir / "kev_summary.json").write_text(
-                        json.dumps(
-                            {
-                                "model": kev_final.model,
-                                "nouls": kev_final.nouls,
-                                "choices": kev_final.choices,
-                                "choice_probs": kev_final.choice_probs,
-                                "scores": kev_final.scores,
-                                "latency_ms": round(kev_final.latency_ms, 2),
-                            },
-                            indent=2,
-                        ),
-                        encoding="utf-8",
-                    )
-                    print("Kev Summary Decision:", json.dumps(kev_final.nouls | kev_final.choices, indent=2))
+            (archiver.session_dir / "activity.txt").write_text(review.text(), encoding="utf-8")
+            if recorded:
+                archiver.finalize(latest_session.baseline)

@@ -62,6 +62,23 @@ DEFAULT_AFFECT_QUESTIONS: Dict[str, Dict[str, Any]] = {
             "subtle_positive": "Subtle genuine smile AU12/AU6 without elevated physiological tension",
         },
     },
+    "check_in": {
+        "type": "choice",
+        "instructions": (
+            "Offer one optional feeling for the user to consider. Describe a possible match, "
+            "never assume an internal state. Choose uncertain when there is insufficient evidence."
+        ),
+        "criteria": {
+            "happy": "A smile with lifted cheeks or other positive cues",
+            "excited": "Smiling and lively movement or animated speech",
+            "surprised": "Sudden raised eyebrows, wide eyes and an open mouth",
+            "focused": "Sustained concentration cues and steady attention",
+            "calm": "Relaxed facial activity and stable baseline signals",
+            "tense": "Sustained brow tension or lip pressing with other strain cues",
+            "tired": "Repeated yawning, eye closure or slowing blinks",
+            "uncertain": "Limited, conflicting, missing or ambiguous observations",
+        },
+    },
     "strain_level": {
         "type": "score",
         "instructions": "How high is the person's overall autonomic and cognitive strain?",
@@ -98,6 +115,7 @@ def format_window_state(
     pause_ratio: float = 0.0,
     spectral_tilt_db: float | None = None,
     mfcc_delta_norm: float = 0.0,
+    observed_actions: Sequence[str] | None = None,
 ) -> str:
     """Format a compact, token-efficient state summary over a recent 3-5s window."""
     if not estimates:
@@ -158,9 +176,16 @@ def format_window_state(
     if latest.age_estimate is not None or latest.gender_label is not None:
         demo_part = f", age={latest.age_estimate}, gender={latest.gender_label}"
 
+    # Live check-ins use direct observations. The smoothed state can still describe
+    # the preceding expression, and demographic estimates are irrelevant here.
+    if observed_actions is not None:
+        context = f"Visible expression: {', '.join(observed_actions) or 'none'}{spoof_part}"
+    else:
+        context = f"RuleState={latest.state_label} (conf={latest.confidence:.2f}{spoof_part}{demo_part})"
+
     return (
         f"Window: {t0:.1f}s..{t1:.1f}s | Calibrated={baseline.calibrated} | "
-        f"Occluded={100*occ_frac:.0f}% | RuleState={latest.state_label} (conf={latest.confidence:.2f}{spoof_part}{demo_part}).\n"
+        f"Occluded={100*occ_frac:.0f}% | {context}.\n"
         f"Pulse & HRV: {hr_line}, {rmssd_line}, rPPG_SNR={snr_line}, stale={latest.rppg_stale}.\n"
         f"Facial & Sleepiness: arousal={np.mean(arousals):.2f}, suppression={np.mean(suppressions):.2f}, "
         f"sleepiness={np.max(sleeps):.2f}, PERCLOS={100*perclos:.0f}%, blink_rate={blink_rate_per_min:.0f}/m, "
