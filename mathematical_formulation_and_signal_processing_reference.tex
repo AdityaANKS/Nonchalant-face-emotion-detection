@@ -1,10 +1,20 @@
 \documentclass[11pt,a4paper]{article}
 
 \usepackage[a4paper, margin=2.2cm]{geometry}
-\usepackage{fontspec}
-\usepackage[english, bidi=basic, provide=*]{babel}
-\babelprovide[import, onchar=ids fonts]{english}
-\babelfont{rm}{Noto Sans}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{xcolor}
+\definecolor{navy}{HTML}{163853}
+\definecolor{accent}{HTML}{076568}
+\usepackage{fancyhdr}
+\setlength{\headheight}{14pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textcolor{navy}{Nonchalant \quad / \quad Signal processing}}
+\fancyhead[R]{\small\textcolor{navy}{Mathematical reference}}
+\fancyfoot[C]{\thepage}
+\raggedbottom
 
 \usepackage{amsmath,amssymb,mathtools}
 \usepackage{amsthm}
@@ -15,9 +25,9 @@
 
 \hypersetup{
     colorlinks=true,
-    linkcolor=blue,
+    linkcolor=navy,
     citecolor=blue,
-    urlcolor=teal,
+    urlcolor=accent,
     pdftitle={Mathematical Formulation and Signal-Processing Reference: Multimodal Affect Detection and Contactless rPPG},
 }
 
@@ -59,26 +69,48 @@
 \DeclareMathOperator{\MAD}{MAD}
 \newcommand{\boldc}{\bar{\mathbf{c}}}
 
-\title{\textbf{Mathematical Formulation, Optimization, and Signal-Processing Reference for Contactless rPPG and Multimodal Affect Recognition}}
-\author{Aditya (\texttt{github.com/AdityaANKS/Nonchalant-face-emotion-detection})}
+\title{\textcolor{navy}{\textbf{Contactless rPPG and Multimodal Affect Recognition}}\\[5pt]\large Mathematical formulation, signal processing and optimization}
+\author{Aditya \quad $\cdot$ \quad \href{https://github.com/AdityaANKS/Nonchalant-face-emotion-detection}{Nonchalant project}}
 \date{\today}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present a self-contained mathematical specification and theoretical analysis of a real-time multimodal affect recognition pipeline integrating contactless remote photoplethysmography (rPPG), facial micro-kinematics, lip-gated vocal micro-acoustics, demographic and anti-spoofing neural models, and cross-attention trimodal fusion. For every estimator, filter, and decision rule, we establish formal guarantees covering three classes of results: (i) \emph{correctness and invariance} (achromatic illumination annihilation, rigid landmark invariance, zero-phase IIR filtering, and exact Parseval bounds for Eulerian motion magnification); (ii) \emph{optimality and uncertainty quantification} (best linear unbiased multi-ROI fusion, matched-filter SNR bounds, simplex-constrained quadratic programming for fusion weights, convex temperature calibration, scalar Kalman tracking with $\chi^2$ gating, log-domain HMM smoothing, and distribution-free conformal prediction sets); and (iii) \emph{negative results} demonstrating why naive alternatives—such as minimum-variance regression for chrominance projection—provably annihilate the physiological signal in high-SNR regimes. Finally, we derive an amortised streaming complexity budget and an IEEE-754 floating-point error analysis confirming bounded conditioning and division safety across all stages.
+This reference traces the path from camera and microphone samples to pulse, facial movement, voice and affect scores. It distinguishes runtime rules from model-dependent mathematical results. The sections on chrominance, beat intervals, adaptive filters and uncertainty specify the assumptions needed for each guarantee. Numerical examples use the project defaults. The final appendix describes what would need to be measured to establish performance on people.
 \end{abstract}
 
+\section*{Reading the results}
+\noindent\textbf{Pulse and variability.} The camera estimates a color waveform. Its dominant frequency and the intervals between detected peaks provide different rate estimates. Changing a harmonic's amplitude can change beat times while leaving the main spectral peak unchanged.
+
+\medskip
+\noindent\textbf{Expression and affect.} An action unit describes a facial movement. The fusion stage uses deviations from a personal baseline in a rule-based model whose outputs require independent validation. A smile alone cannot establish how someone feels.
+
+\medskip
+\noindent\textbf{Confidence and quality.} Spectral concentration, signal quality, predictive entropy and conformal coverage answer different questions. A regular lighting artifact may have a high spectral score. Each section describes what its quantity measures and which assumptions enter the interpretation.
+
+\section*{Three numerical checks}
+\begin{center}
+\begin{tabular}{@{}p{0.32\textwidth}p{0.57\textwidth}@{}}
+\toprule
+Setting & Result under the stated assumptions\\
+\midrule
+30 Hz sampling & The largest pole radius of the default cardiac filter is approximately $0.9503$.\\[4pt]
+20 s pulse record & The lowest LF frequency, $0.04$ Hz, completes only $0.8$ cycles.\\[4pt]
+Five calibration scores & At a $90\%$ coverage target the conformal rank is six. The bounded-score fallback includes every class.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\clearpage
 \tableofcontents
 \newpage
 
 % ============================================================================
 \section{Introduction, Notation, and Standing Assumptions}\label{sec:assume}
 
-Real-time affect recognition in unconstrained environments requires fusing heterogeneous, noisy modalities—cardiac hemodynamics, facial Action Units (AUs), and vocal prosody—under strict latency and numerical stability constraints. Heuristic pipelines often fail silently due to unguarded divisions, phase-distorting filters, illumination artifacts, or miscalibrated posteriors. This paper formalizes each stage of the pipeline as a well-posed mathematical operator and proves the invariants that govern its behavior.
+The monitor combines signals measured over different windows. A face can be visible while the pulse estimate is unavailable, or a microphone can be active without evidence of self-speech. We state the missing-input rules wherever they change a formula. A score describes the evidence supplied to the estimator. A person's feelings require separate evidence, such as self-report.
 
-\paragraph{Conventions.} Vectors are columns, $\mathbf{1}=(1,1,1)^\top$, and $\sigma(\cdot)$ denotes the sample standard deviation. $\Ind\{\cdot\}$ is the $0/1$ indicator function. $\clip(x,a,b)=\min\{b,\max\{a,x\}\}$ and $\unit{\cdot}=\clip(\cdot,0,1)$. All angles are in radians and frequencies in Hz. A bar denotes a finite-window average, a hat a causal estimate, and a star an optimizer of a declared objective.
+\paragraph{Conventions.} Vectors are columns. $\mathbf 1$ has the dimension implied by its context. For finite windows, $\sigma(x)^2=N^{-1}\sum_n(x_n-\bar x)^2$ unless a sample correction is written explicitly. In probability models $\sigma^2$ denotes population variance. $\Ind$ is an indicator, $\clip(x,a,b)=\min(b,\max(a,x))$, and $\unit{x}$ clips to the unit interval. Frequencies are in Hz unless explicitly angular. Angles in formulas use radians. Times are in seconds unless marked otherwise. An overbar on a real signal denotes an average, a hat an estimate, and a star an optimum or explicitly designated coefficient.
 
 \begin{definition}[Linearized skin reflection model]\label{def:colourmodel}
 For a skin pixel with mean-normalized channel vector $\mathbf{c}_n(t)=(R_n(t),G_n(t),B_n(t))^\top$, write
@@ -86,7 +118,7 @@ For a skin pixel with mean-normalized channel vector $\mathbf{c}_n(t)=(R_n(t),G_
 c_n(t) \;=\; 1 \;+\; \varepsilon_c\,p(t) \;+\; \varepsilon_c^{\ast}\,q(t) \;+\; m(t) \;+\; n_c(t),
 \qquad c\in\{R,G,B\},
 \end{equation}
-where $p(t)$ is the pulsatile blood-volume signal with $\abs{p}\ll 1$ and $\E[p^2]=\sigma_p^2>0$; $q(t)$ is the non-pulsatile chromatic perfusion trend; $m(t)$ is the \emph{achromatic} intensity perturbation (head sway, illumination drift, auto-exposure); and $n_c(t)$ is zero-mean, channel-uncorrelated sensor noise with variance $\sigma_n^2$.
+where $p(t)$ is the pulsatile blood-volume signal with zero mean and $\abs{p}\ll 1$ and $\E[p^2]=\sigma_p^2>0$; $q(t)$ is the non-pulsatile chromatic perfusion trend; $m(t)$ is the \emph{achromatic} intensity perturbation (head sway, illumination drift, auto-exposure); and $n_c(t)$ is zero-mean, channel-uncorrelated sensor noise with variance $\sigma_n^2$.
 \end{definition}
 
 \begin{assumption}[Achromaticity]\label{ass:skin}
@@ -94,23 +126,24 @@ The intensity perturbation $m(t)$ in \eqref{eq:A1} is scalar-valued and enters a
 \end{assumption}
 
 \begin{assumption}[Green dominance and orthogonality]\label{ass:green}
-Haemoglobin absorption peaks in the green band, so $\varepsilon_G>\varepsilon_B$ and $\varepsilon_G>\varepsilon_R$. Moreover, $p\perp m$, $p\perp n_c$, and $m\perp n_c$.
+Choose the polarity of $p$ so that $\varepsilon_G>\varepsilon_B$ and $\varepsilon_G>\varepsilon_R$ in the model. This ordering depends on illumination and sensor response. Assume $p\perp m$, $p\perp n_c$, and $m\perp n_c$ in the covariance sense.
 \end{assumption}
 
 \begin{assumption}[Lipschitz regularity]\label{ass:lipschitz}
-The facial landmark detector and the identity embedding map $\phi$ are $L$-Lipschitz with respect to the input frame in Euclidean/Frobenius norm, with finite $L$ on the operating domain.
+For the cache estimate only, suppose the normalized embedding $\phi$ is $L_\phi$-Lipschitz in Frobenius norm on a specified input domain. The deployment has no certified value for this constant.
 \end{assumption}
 
 \begin{assumption}[Weak stationarity of IBI]\label{ass:ibi}
-Clean inter-beat intervals $\{\mathrm{IBI}_k\}$ form a weakly stationary sequence with variance $\sigma_{\mathrm{IBI}}^2$ and lag-one autocorrelation $\rho_1\in[-1,1]$.
+Clean inter-beat intervals $\{\mathrm{IBI}_k\}$ form a weakly stationary sequence with positive variance $\sigma_{\mathrm{IBI}}^2$ and lag-one autocorrelation $\rho_1\in[-1,1]$.
 \end{assumption}
 
 \begin{definition}[One-parameter chrominance projection family]\label{def:proj}
-A \emph{one-parameter chrominance projection} is a family $h_\theta(t)=u(t)+\theta\,v(t)$ where $u,v$ are fixed linear combinations of $\mathbf{c}_n(t)$. Its in-band signal-to-noise ratio over the cardiac passband $\mathcal{B}=[f_{\mathrm{low}},f_{\mathrm{high}}]$ is
+Let $h_\theta=u+\theta v$ for two projections $u,v$. For a specified decomposition into uncorrelated pulse and nuisance components, define
 \begin{equation}\label{eq:snrdef}
-\SNR(h_\theta)\;=\;\frac{\int_{\mathcal{B}}\abs{H_\theta(f)}^2\,df}{\int_{\mathcal{B}^{c}}\abs{H_\theta(f)}^2\,df},
+\SNR(h_\theta)=\frac{\Var(h_{\theta,\mathrm{pulse}})}{\Var(h_{\theta,\mathrm{noise}})}
 \end{equation}
-where $H_\theta$ denotes the Fourier transform of $h_\theta$.
+when the denominator is positive. This model ratio differs from both a passband-to-stopband power ratio and the observable peak concentration in \eqref{eq:snrdb}. A motion artifact can produce a large spectral peak.
+
 \end{definition}
 
 \begin{lemma}[Achromatic annihilation]\label{lem:annihilate}
@@ -129,7 +162,7 @@ Both the static constant $1$ and $m(t)$ are multiplied by $\sum_c\beta_c$, hence
 \end{proof}
 
 \begin{corollary}[Achromaticity of standard projections]\label{cor:zeroweight}
-The projections $\mathrm{YCgCo}\!:(-0.25,0.50,-0.25)$, $\mathrm{POS}_1\!:(0,1,-1)$, and $\mathrm{POS}_2\!:(-2,1,1)$ each satisfy $\sum_c\beta_c=0$ and are therefore individually immune to $m(t)$ by Lemma~\ref{lem:annihilate}. For $\mathrm{CHROM}$, the axes $\mathrm{CHROM}_X\!:(3,-2,0)$ and $\mathrm{CHROM}_Y\!:(1.5,1,-1.5)$ each satisfy $\sum_c\beta_c=1$; consequently, their difference $X_s - \alpha Y_s$ has weight sum $1-\alpha$, annihilating $m(t)$ exactly at $\alpha=1$ and suppressing specular/motion variance adaptively via $\alpha=\sigma(X_s)/\sigma(Y_s)$ on mean-subtracted windows.
+The $C_g$ axis $(-0.25,0.50,-0.25)$ and POS axes $(0,1,-1)$ and $(-2,1,1)$ each have zero sum. On normalized inputs they reject the common additive term. The CHROM axes $(3,-2,0)$ and $(1.5,1,-1.5)$ each sum to one. Their difference $X_s-\alpha Y_s$ therefore removes the term exactly when $\alpha=1$. Centering alone removes only a constant offset.
 \end{corollary}
 
 % ============================================================================
@@ -145,15 +178,15 @@ with $I_{\min}=15.0$ and $I_{\max}=242.0$. Denoting the highlight saturation fra
 U_r &= \clip\!\left(1 - \frac{\max(0,\, \bar{\sigma}_r - 28)}{45},\; 0.25,\; 1\right), \label{eq:Ur}\\
 Q_r &= \unit{\frac{\abs{\mathcal{V}_r}}{\abs{\Omega_r}} \cdot \min\!\left(1, \frac{\abs{\mathcal{V}_r}}{400}\right) \cdot U_r \cdot \gamma_{\text{chroma}} \cdot (1 - f_{\text{glare},r})}, \label{eq:Qr}
 \end{align}
-where $\gamma_{\text{chroma}}=1.0$ (or $0.35$ if $\abs{\mathcal{V}_r}<16$ triggers luma-only fallback).
+If fewer than 16 pixels survive, recompute $\mathcal V_r$ with only the brightness limits and set $\gamma_{\text{chroma}}=0.35$ in place of 1. An empty polygon or fewer than 16 pixels remaining gives zero RGB and quality. Pixel statistics use at most 4000 evenly spaced entries of the valid array, while the area factors use the full counts.
 
 Baseline weights $\mathbf{w}_{\text{base}}=(0.50, 0.50, 0.45)$ scale as $w_r(t)=w_{\text{base},r}\max(0, Q_r(t))$ and are attenuated during macro expressions ($a_{\text{expr}}>0.35 \Rightarrow \text{cheeks}\times 0.20$), active speech ($s>0.5 \Rightarrow \text{cheeks}\times 0.15$), and sudden spatial jumps ($\norm{\boldc_r(t)-\operatorname{med}(\boldc_r)}_2 > 2\Delta_{\max} \Rightarrow w_r(t)\leftarrow 0.05\,w_r(t)$). The fused RGB trace is
 \begin{equation}\label{eq:fuse}
 \boldc(t) = \frac{\sum_{r=1}^{K} w_r(t)\,\boldc_r(t)}{\sum_{r=1}^{K} w_r(t)}.
 \end{equation}
-
+For a weight sum at most $10^{-8}$, use the arithmetic mean of the three traces. Quality weights depend on the measurements. The following benchmark assumes fixed weights and does not establish optimality of this rule.
 \begin{theorem}[Inverse-variance optimality and robustness of multi-ROI fusion]\label{thm:blueroi}
-Let $\hat{x}_r = x + e_r$ ($r=1,\dots,K$) be unbiased ROI estimates of a common pulse waveform $x$ with mutually uncorrelated errors $\E[e_r]=0$ and $\Var(e_r)=\sigma_r^2>0$. For any non-negative weights $w_r$ with $\sum_r w_r = 1$, the fusion $\hat{x}=\sum_r w_r \hat{x}_r$ is unbiased with $\Var(\hat{x})=\sum_r w_r^2\sigma_r^2$. This variance is uniquely minimized by $w_r^\star = \sigma_r^{-2}/\sum_s \sigma_s^{-2}$, yielding $\Var(\hat{x}^\star)=(\sum_r \sigma_r^{-2})^{-1}$. For any admissible weight vector $\mathbf{w}$,
+For fixed $x$, let $\hat{x}_r = x + e_r$ ($r=1,\dots,K$) be unbiased ROI estimates of a common pulse waveform $x$ with mutually uncorrelated errors $\E[e_r]=0$ and $\Var(e_r)=\sigma_r^2>0$. For any fixed non-negative weights $w_r$ with $\sum_r w_r = 1$, the fusion $\hat{x}=\sum_r w_r \hat{x}_r$ is unbiased with $\Var(\hat{x})=\sum_r w_r^2\sigma_r^2$. This variance is uniquely minimized by $w_r^\star = \sigma_r^{-2}/\sum_s \sigma_s^{-2}$, yielding $\Var(\hat{x}^\star)=(\sum_r \sigma_r^{-2})^{-1}$. For any admissible weight vector $\mathbf{w}$,
 \begin{equation}\label{eq:efficiencyratio}
 1 \;\le\; \frac{\Var(\hat{x})}{\Var(\hat{x}^\star)} \;\le\; K\left(\frac{\sigma_{\max}}{\sigma_{\min}}\right)^2,
 \end{equation}
@@ -169,16 +202,16 @@ with equality iff $w_r\sigma_r \propto \sigma_r^{-1}$. For the upper bound, $w_r
 \end{proof}
 
 \subsection{Chrominance Pulse Projections (\texorpdfstring{$\mathrm{YCgCo}$, $\mathrm{POS}$, $\mathrm{CHROM}$}{YCgCo, POS, CHROM})}
-Irregular camera timestamps $\{t_k\}$ are resampled onto a uniform grid $t_n$ ($f_s=30\text{ Hz}$) via cubic spline interpolation ($n\ge 8$) or linear interpolation. For $f_s=30\text{ Hz}$ and cardiac frequencies $f\le 3\text{ Hz}$ ($f/f_s\le 0.1$), cubic-spline passband ripple remains below $10^{-3}\text{ dB}$.
+After removing duplicate times, assume strictly increasing timestamps. For $n\ge4$ and duration $D>0.1$, interpolate to $\max(4,1+\operatorname{round}(30D))$ points including both endpoints. The actual rate is $(N-1)/D$. Use cubic interpolation for $n\ge8$ and linear interpolation otherwise. Short inputs pass through. There is no uniform ripple guarantee for arbitrary sampling gaps. For example, removing every tenth sample at offset five from a 301-point, 30 Hz cosine at 3 Hz gives a projected gain of about $-0.0188$ dB after interpolation.
 
 \paragraph{1. $\mathrm{YCgCo}$ Green-Chrominance ($C_g$):}
 \begin{equation}\label{eq:cgco}
-p_{C_g}(t) = -0.25\,R_n(t) + 0.50\,G_n(t) - 0.25\,B_n(t),
+p_{C_g}(t) = -0.25\,R(t) + 0.50\,G(t) - 0.25\,B(t),
 \end{equation}
-with pulse gain $a_{C_g}=\frac{1}{2}\varepsilon_G-\frac{1}{4}(\varepsilon_R+\varepsilon_B)>0$ by Assumption~\ref{ass:green}.
+where the code uses raw fused RGB. With channel means $\mu_c$, the modeled pulse gain is $(2\mu_G\varepsilon_G-\mu_R\varepsilon_R-\mu_B\varepsilon_B)/4$. Only on normalized channels does Assumption~\ref{ass:green} directly imply a positive gain. A common multiplicative change in raw RGB can survive this projection.
 
 \paragraph{2. Plane-Orthogonal-to-Skin ($\mathrm{POS}$, overlap-add over $1.6\text{ s}$ window $W$):}
-Let $\mathbf{c}_{\text{norm}}(t) = \boldc(t)/\operatorname{mean}_{u\in W}\boldc(u) - \mathbf{1} = (R_n,G_n,B_n)^\top$. Define:
+For POS and CHROM write $(R_n,G_n,B_n)^\top=\boldc(t)/\overline{\boldc}_W-\mathbf 1$ componentwise. These are the centered versions of the normalized channels in \eqref{eq:A1}. Replace a mean of magnitude at most $10^{-6}$ by 1.
 \begin{equation}\label{eq:pos}
 S_1(t) = G_n(t) - B_n(t), \qquad S_2(t) = G_n(t) + B_n(t) - 2R_n(t),
 \end{equation}
@@ -194,12 +227,12 @@ X_s(t) = 3R_n(t) - 2G_n(t), \qquad Y_s(t) = 1.5R_n(t) + G_n(t) - 1.5B_n(t),
 \begin{equation}\label{eq:chromalpha}
 \alpha_{\text{CHROM}} = \frac{\sigma(X_s)}{\sigma(Y_s)}, \qquad s_W(t) = \bigl(X_s(t)-\alpha_{\text{CHROM}}Y_s(t)\bigr) - \overline{X_s-\alpha_{\text{CHROM}}Y_s}.
 \end{equation}
-
-\subsection{Matched-Filter Optimality and the Least-Squares Trap}
-We now justify the amplitude-ratio coefficient $\alpha=\sigma(u)/\sigma(v)$ and prove that minimum-variance regression is catastrophic in high-SNR rPPG regimes.
+Both methods set $\alpha=0$ for a denominator at most $10^{-8}$ and average the overlapping contributions. For fewer than eight samples they return $C_g$. The default CHROM path also compares the opposite sign for records of at least 16 samples.
+\subsection{Matched filtering and least-squares cancellation}
+The following ideal model isolates the effect of regression on a shared signal. Equal, uncorrelated noise on the two axes is an extra assumption. For example, isotropic RGB noise projects onto the two POS axes with variances in the ratio $2:6$.
 
 \begin{lemma}[Matched-filter projection]\label{lem:matched}
-Let $u=ap+n_u$ and $v=bp+n_v$ with $a,b\neq 0$, $p\perp\{n_u,n_v\}$, $\Var(n_u)=\Var(n_v)=\sigma_n^2$, $\Cov(n_u,n_v)=0$, and $\Var(p)=\sigma_p^2$. For $h_\theta=u+\theta v$,
+Let $u=ap+n_u$ and $v=bp+n_v$ with $a,b\neq 0$, $p\perp\{n_u,n_v\}$, $\Var(n_u)=\Var(n_v)=\sigma_n^2$, $\Cov(n_u,n_v)=0$, and $\Var(p)=\sigma_p^2$, with both variances positive. For $h_\theta=u+\theta v$,
 \begin{equation}\label{eq:thetastar}
 \theta^\star = \argmax_{\theta\in\R}\SNR(h_\theta) = \frac{b}{a}, \qquad \SNR(h_{\theta^\star}) = \frac{(a^2+b^2)\sigma_p^2}{\sigma_n^2}.
 \end{equation}
@@ -214,8 +247,8 @@ The pulse power of $h_\theta$ is $(a+\theta b)^2\sigma_p^2$ and the noise power 
 The stationary point $\theta=-a/b$ annihilates the pulse ($\psi=0$), whereas $\theta^\star=b/a$ achieves $\psi(\theta^\star)=a^2+b^2$. Since $\lim_{\theta\to\pm\infty}\psi(\theta)=b^2<a^2+b^2$, $\theta^\star=b/a$ is the unique global maximum.
 \end{proof}
 
-\begin{theorem}[Variance minimization annihilates the pulse]\label{thm:mvp-trap}
-Let $\hat{\theta}_{\mathrm{mv}}=\Cov(u,v)/\Var(v)$ be the ordinary least-squares regression coefficient of $u$ on $v$, forming $h_{\mathrm{mv}}=u-\hat{\theta}_{\mathrm{mv}}v$. Under the model of Lemma~\ref{lem:matched},
+\begin{theorem}[Pulse cancellation in the low-noise limit]\label{thm:mvp-trap}
+Let $\hat{\theta}_{\mathrm{mv}}=\Cov(u,v)/\Var(v)$ be the population least-squares regression coefficient of $u$ on $v$, forming $h_{\mathrm{mv}}=u-\hat{\theta}_{\mathrm{mv}}v$. Under the model of Lemma~\ref{lem:matched},
 \begin{equation}\label{eq:mvplimit}
 \hat{\theta}_{\mathrm{mv}} = \frac{ab\,\sigma_p^2}{b^2\sigma_p^2+\sigma_n^2}, \qquad \Var\bigl(u-\hat{\theta}_{\mathrm{mv}}v\bigr) = \sigma_u^2(1-\rho_{uv}^2),
 \end{equation}
@@ -234,29 +267,28 @@ As $\sigma_n^2\to 0$, $g_{\mathrm{mv}}\to 0$, while the noise power of $h_{\math
 \end{proof}
 
 \begin{proposition}[Properties of the amplitude-ratio coefficient]\label{prop:balanced}
-For any window, $\alpha=\sigma(u)/\sigma(v)$ is the unique positive root of $\sigma(u)=\alpha\sigma(v)$. Under $u=ap+n_u$, $v=bp+n_v$,
+For positive window deviations, $\alpha=\sigma(u)/\sigma(v)$ is the unique positive root of $\sigma(u)=\alpha\sigma(v)$. For the population deviations of Lemma~\ref{lem:matched},
 \begin{equation}\label{eq:alphaConsistency}
 \alpha = \frac{\sigma(u)}{\sigma(v)} \xrightarrow[\;\sigma_n^2/\sigma_p^2\to 0\;]{} \frac{\abs{a}}{\abs{b}},
 \end{equation}
-and $\alpha$ is invariant under $(u,v)\mapsto(\lambda u,\lambda v)$ for $\lambda>0$. Thus $\alpha$ is scale-free and equalizes coordinate amplitudes; it coincides with the matched-filter optimum $\abs{b/a}$ when $\abs{a}=\abs{b}$ or when nuisance variance dominates both axes, which is the operative regime of POS and CHROM.
+and positive common scaling leaves the ratio unchanged. With dominant equal noise variances the ratio tends to 1. Neither limit generally equals the magnitude $\abs{b/a}$ of the matched coefficient. Equality in this model requires $\abs a=\abs b$ and the optimal sign is $\sgn(b/a)$.
 \end{proposition}
 
 \begin{proof}
-Squaring $\alpha\sigma(v)=\sigma(u)$ gives $\Var(u)=\alpha^2\Var(v)$, equalizing coordinate variances. Dividing $\sqrt{a^2\sigma_p^2+\sigma_n^2}/\sqrt{b^2\sigma_p^2+\sigma_n^2}$ by $\sigma_p$ and taking $\sigma_n/\sigma_p\to 0$ yields $\abs{a}/\abs{b}$. Positive scaling cancels in $\sigma(\lambda u)/\sigma(\lambda v)$.
+Squaring $\alpha\sigma(v)=\sigma(u)$ gives $\Var(u)=\alpha^2\Var(v)$, equalizing coordinate variances. Dividing $\sqrt{a^2\sigma_p^2+\sigma_n^2}/\sqrt{b^2\sigma_p^2+\sigma_n^2}$ in numerator and denominator by $\sigma_p$ and taking $\sigma_n/\sigma_p\to 0$ yields $\abs{a}/\abs{b}$. Positive scaling cancels in $\sigma(\lambda u)/\sigma(\lambda v)$.
 \end{proof}
 
-\begin{theorem}[Adaptive sign selection]\label{thm:signselect}
-For $h_s = X_s + s\,\alpha Y_s$ with $s\in\{-1,+1\}$ and $\alpha=\sigma(X_s)/\sigma(Y_s)>0$, selecting $s^\star=\argmax_{s\in\{-1,+1\}}\SNR_s$ satisfies $\SNR_{s^\star}\ge \frac{1}{2}(\SNR_{-1}+\SNR_{+1})$. In the noiseless limit $X_s=X_0 p$, $\alpha Y_s=Y_0 p$ ($X_0,Y_0\neq 0$), one sign yields $\SNR=+\infty$ while the opposite sign cancels the pulse ($\SNR=0$).
-\end{theorem}
-
+\begin{proposition}[Adaptive sign selection]\label{thm:signselect}
+For two finite scores $s_-,s_+$ from \eqref{eq:snrdb}, choosing the larger yields at least $(s_-+s_+)/2$. Ties retain the minus branch.
+\end{proposition}
 \begin{proof}
-The inequality is $\max(x,y)\ge(x+y)/2$. In the noiseless limit, $(X_0+Y_0)$ and $(X_0-Y_0)$ cannot both vanish when $X_0,Y_0\neq 0$; hence one sign preserves the pulse with zero noise floor while the other cancels it.
+The difference between the maximum and the average is $\abs{s_+-s_-}/2$. For noiseless proportional axes $X=ap$, $Y=bp$ with nonzero gains and nonconstant $p$, balancing gives $\alpha=\abs{a/b}$. The two gains are then $0$ and $2a$ in some order. A canceled waveform has zero power in both components, so its mathematical SNR is undefined. The software supplies a finite fallback. Maximizing a spectral score need not select the true pulse.
 \end{proof}
 
 \subsection{Zero-Phase Bandpass, FFT Reconstruction, and Spectral SNR}
-The raw projection $x(t)$ is linearly detrended, mean-centered, filtered via a forward--backward 3rd-order Butterworth IIR bandpass ($[f_{\text{low}},f_{\text{high}}]=[0.72,3.00]\text{ Hz}$), and reconstructed in the cardiac band:
+Detrend the projection linearly and remove its mean. For $N\ge32$ and Nyquist frequency above $f_{\rm high}+0.1$, apply a Butterworth bandpass with prototype order 3 (six poles in three second-order sections) forward and backward \cite{butter}. The default band is $[0.72,3.00]$ Hz. Reconstruct with the one-sided real transform and its inverse, which restores the conjugate frequencies,
 \begin{equation}\label{eq:fftrecon}
-\hat{x}[n] = \operatorname{iFFT}\!\Bigl(\Ind_{\{f_{\text{low}}\le f_k\le f_{\text{high}}\}}\cdot\operatorname{FFT}\bigl(x_{\text{filt}}[n]\bigr)\Bigr).
+\hat x=\operatorname{irFFT}_N\!\left(\Ind_{\{f_{\rm low}\le f_k\le f_{\rm high}\}}\operatorname{rFFT}_N(x_{\rm filt})_k\right).
 \end{equation}
 The power spectrum $P(f)$ is evaluated with a Hann window $h[n]$ zero-padded to $N_{\text{FFT}}=\max(2048, 2^{\lceil\log_2(4N)\rceil})$:
 \begin{equation}\label{eq:welch}
@@ -266,30 +298,30 @@ Let $f_{\text{peak}}=\argmax_{f\in[0.72,2.60]} P(f)$ and $\mathrm{BPM}_{\text{ra
 \begin{equation}\label{eq:fallback}
 \mathrm{BPM}_{\text{raw}} < 58 \;\land\; \max_{f\in[0.97,2.25]}P(f) \ge 0.50\,P(f_{\text{peak}}) \implies f_{\text{peak}} \leftarrow \argmax_{f\in[0.97,2.25]}P(f).
 \end{equation}
-With signal mask $\mathcal{M}_{\text{sig}}=\{f : \abs{f-f_{\text{peak}}}\le\Delta_h \lor \abs{f-2f_{\text{peak}}}\le\Delta_h\}$ ($\Delta_h=0.15\text{ Hz}$), in-band SNR is
+Restrict all sums to $\mathcal D=\{f_k:0.72\le f_k\le2.60\}$ by default. Let $\mathcal M_{\rm sig}\subseteq\mathcal D$ contain bins within $0.15$ Hz of the selected peak or its second harmonic. The spectral score is
 \begin{equation}\label{eq:snrdb}
-\mathrm{SNR}_{\text{dB}} = 10\log_{10}\!\left(\frac{\sum_{f\in\mathcal{M}_{\text{sig}}}P(f)}{\sum_{f\notin\mathcal{M}_{\text{sig}}}P(f)}\right).
+\mathrm{SNR}_{\rm dB}=10\log_{10}\frac{\sum_{f\in\mathcal M_{\rm sig}}P(f)}{\sum_{f\in\mathcal D\setminus\mathcal M_{\rm sig}}P(f)}.
 \end{equation}
-In \texttt{hybrid} mode, the projection maximizing $\mathrm{SNR}_{\text{dB}}$ between $\mathrm{POS}$ and $C_g$ is selected.
+For empty or negligible evaluated power ($\le10^{-18}$), report no BPM and $-20$ dB. Otherwise negligible noise gives $20$ dB and negligible signal gives $-20$ dB, in that order. These are fallback values, not general clipping limits. Hybrid mode chooses the higher score between POS and $C_g$, preferring POS on ties.
 
 \begin{theorem}[Zero-phase, order-doubling, and exponential edge decay]\label{thm:zerophase}
-Let $H(z)$ be a stable causal Butterworth filter with maximum pole radius $\rho<1$. Applying $H(z)$ forward and then backward to the time-reversed sequence yields the effective transfer function
+For the infinite-record response let $H(z)$ be a real, stable causal Butterworth filter with maximum pole radius $\rho<1$. Applying $H(z)$ forward and then backward to the time-reversed sequence yields the effective transfer function
 \begin{equation}\label{eq:zerophase}
 H_{\mathrm{fb}}(e^{j\omega}) = H(e^{j\omega})H(e^{-j\omega}) = \abs{H(e^{j\omega})}^2 \in \R_{\ge 0},
 \end{equation}
-which has identically zero phase and zero group delay on the passband, doubles the stopband roll-off order from $n$ to $2n$, and has edge transients bounded by $O(\rho^k)$.
+which has identically zero phase and zero group delay on the passband, doubles the stopband roll-off order from $n$ to $2n$, and for simple poles has exponentially decaying impulse tails $O(\rho^{\abs{k}})$.
 \end{theorem}
 
 \begin{proof}
 Time reversal maps $z\mapsto z^{-1}$, giving transfer function $H(z^{-1})$. On the unit circle $z=e^{j\omega}$, $H(e^{-j\omega})=\overline{H(e^{j\omega})}$ for real filter coefficients, so $H_{\mathrm{fb}}(e^{j\omega})=\abs{H(e^{j\omega})}^2\ge 0$. Because the phase is identically $0$, the group delay $-\frac{d}{d\omega}\arg H_{\mathrm{fb}}(\omega)=0$. Squaring the magnitude doubles the dB attenuation per decade. Stability ($\rho<1$) guarantees geometric decay of both causal and anti-causal impulse tails.
 \end{proof}
 
-\begin{corollary}[Bias-free systolic peak timing]\label{cor:nophase}
-By Theorem~\ref{thm:zerophase}, systolic peak times used for inter-beat interval (IBI) estimation incur zero filter-induced group delay, eliminating the frequency-dependent lag (up to $n/(2\pi f_{\text{low}})\approx 0.66\text{ s}$ at $0.72\text{ Hz}$) that a single-pass causal filter would introduce.
-\end{corollary}
+\begin{remark}[Peak timing]\label{cor:nophase}
+Zero phase describes the interior frequency response. Changing the relative amplitudes of harmonics can move the maximum of a waveform, and padding affects the edges of finite records. The single-pass group delay is $-d\arg H(e^{j\omega})/d\omega$ in samples. At 30 Hz sampling the default design has delay about $0.891$ s at $0.72$ Hz. There is no guarantee of unbiased beat timing.
+\end{remark}
 
-\begin{lemma}[3\,dB guarantee of the fallback rule]\label{lem:3db}
-Whenever \eqref{eq:fallback} triggers, the replacement peak $f_{\text{sel}}$ satisfies $10\log_{10}\bigl(P(f_{\text{sel}})/P(f_{\text{peak}})\bigr)\ge -3.01\text{ dB}$, ensuring the spectral power drops by at most a factor of two.
+\begin{lemma}[Half-power guarantee of the fallback rule]\label{lem:3db}
+Whenever \eqref{eq:fallback} triggers, the replacement peak $f_{\text{sel}}$ satisfies $10\log_{10}\bigl(P(f_{\text{sel}})/P(f_{\text{peak}})\bigr)\ge -10\log_{10}2\text{ dB}\approx-3.0103\text{ dB}$, ensuring the spectral power drops by at most a factor of two.
 \end{lemma}
 
 \begin{proof}
@@ -297,54 +329,59 @@ Immediate from $P(f_{\text{sel}})\ge 0.50\,P(f_{\text{peak}})$ and monotonicity 
 \end{proof}
 
 \subsection{Heart Rate Variability (IBI, RMSSD, SDNN, pNN50, LF/HF)}\label{sec:hrv}
-Systolic peaks $\{t_{p_k}\}$ on $z$-normalized $\hat{x}(t)$ (refractory period $0.30\text{ s}$, prominence $\ge 0.35$) yield $\mathrm{IBI}_k=(t_{p_{k+1}}-t_{p_k})\cdot 1000\text{ ms}$, gated to $[300,1500]\text{ ms}$ and MAD-filtered ($\abs{\mathrm{IBI}_k-\operatorname{median}(\mathrm{IBI})}\le 0.25\operatorname{median}(\mathrm{IBI})$):
+On the standardized reconstructed signal, use peak prominence at least $0.35$ and separation at least $\max(1,\operatorname{round}(0.30 f_s))$ samples. Refine each peak by \eqref{eq:parabolic} with fallback to its integer index for negligible curvature. Convert successive time differences to milliseconds and keep $[300,1500]$ ms. With at least three plausible intervals, retain those within $25\%$ of their median. This threshold uses the median itself. Denote the retained intervals in order by $\mathrm{IBI}_1,\dots,\mathrm{IBI}_M$.
 \begin{align}
 \mathrm{BPM}_{\text{IBI}} &= \frac{60000}{\overline{\mathrm{IBI}}}, &
 \mathrm{RMSSD} &= \sqrt{\frac{1}{M-1}\sum_{k=1}^{M-1}(\mathrm{IBI}_{k+1}-\mathrm{IBI}_k)^2}, \label{eq:rmssd}\\
 \mathrm{SDNN} &= \sqrt{\frac{1}{M-1}\sum_{k=1}^{M}(\mathrm{IBI}_k-\overline{\mathrm{IBI}})^2}, &
 \mathrm{pNN50} &= \frac{1}{M-1}\sum_{k=1}^{M-1}\Ind\bigl(\abs{\mathrm{IBI}_{k+1}-\mathrm{IBI}_k}>50\text{ ms}\bigr). \label{eq:sdnn}
 \end{align}
-Resampling clean IBIs at $4\text{ Hz}$, linearly detrending, and computing Welch PSD $S_{\text{IBI}}(f)$ yields sympathovagal balance:
+Here pNN50 is a fraction. The sample bound below applies to the same retained array. Removing an interval can join previously nonadjacent beats. These are camera-derived pulse interval proxies. Default variability gates require at least 10 s, five retained intervals and SNR at least $0.5$ dB. A result above 135 ms RMSSD with SNR below $2.5$ dB is discarded. For LF/HF, require at least 20 s, 12 retained intervals and 15 s of reconstructed beat times. Interpolate on a 4 Hz grid, detrend linearly and use Welch segments of at most 256 samples. The target spectral ratio is
 \begin{equation}\label{eq:lfhf}
 \frac{\mathrm{LF}}{\mathrm{HF}} = \frac{\int_{0.04}^{0.15} S_{\text{IBI}}(f)\,df}{\int_{0.15}^{0.40} S_{\text{IBI}}(f)\,df}.
 \end{equation}
-
-\begin{theorem}[Exact RMSSD--SDNN identity]\label{thm:rmssd}
-Under Assumption~\ref{ass:ibi},
+The code integrates by trapezoids over bins in $[0.04,0.15)$ and $[0.15,0.40]$ and withholds the ratio for HF power at most $10^{-12}$. A 20 s record contains only $0.8$ cycles at $0.04$ Hz. Interpret this short-window ratio cautiously. It does not establish sympathovagal balance \cite{billman}.
+\begin{theorem}[Population identity and finite-record bound]\label{thm:rmssd}
+Under Assumption~\ref{ass:ibi}, for $X_k=\mathrm{IBI}_k$,
 \begin{equation}\label{eq:rmssdidentity}
-\E\bigl[(\mathrm{IBI}_{k+1}-\mathrm{IBI}_k)^2\bigr] = 2\sigma_{\mathrm{IBI}}^2(1-\rho_1), \qquad\text{hence}\qquad \mathrm{RMSSD}^2 \approx 2\,\mathrm{SDNN}^2(1-\hat{\rho}_1).
+\E[(X_{k+1}-X_k)^2]=2\sigma_{\rm IBI}^2(1-\rho_1).
 \end{equation}
-In particular, since $\rho_1\in[-1,1]$, any valid stationary IBI sequence satisfies the hard bound $\mathrm{RMSSD}\le 2\,\mathrm{SDNN}$.
+For any retained sequence of length $M\ge2$, $\mathrm{RMSSD}\le2\,\mathrm{SDNN}$.
 \end{theorem}
-
 \begin{proof}
-Expanding $\E[(X_{k+1}-X_k)^2] = \E[X_{k+1}^2] - 2\E[X_{k+1}X_k] + \E[X_k^2]$ and substituting $\E[X_k^2]=\sigma^2+\mu^2$ and $\E[X_{k+1}X_k]=\rho_1\sigma^2+\mu^2$ gives $2\sigma^2(1-\rho_1)$. Since $1-\rho_1\le 2$, $\sqrt{2(1-\rho_1)}\le 2$.
+Expand the squared difference and use the common mean and lag-one covariance. For the sample result, put $y_i=X_i-\bar X$. Then
+\[
+ (M-1)\mathrm{RMSSD}^2
+ =2\sum_i y_i^2-y_1^2-y_M^2-2\sum_{i=1}^{M-1}y_i y_{i+1}
+ \le4\sum_i y_i^2.
+\]
+The inequality follows from $-2ab\le a^2+b^2$. Divide by $M-1$ and take square roots. Endpoint terms explain why direct substitution of sample moments into the population formula can fail.
 \end{proof}
 
 \subsection{Liveness Spatial Coherence and Common-Mode Flicker Rejection}
-Normalized forehead ($\hat{x}_f$) and cheek ($\hat{x}_c$) bandpass waveforms are compared across lags $l\in\{-3,\dots,+3\}$:
+For nonconstant forehead and cheek POS waveforms, compute the largest Pearson correlation across seven lags. Each comparison uses only overlapping samples.
 \begin{equation}\label{eq:rho}
-\rho_{\text{ROI}} = \max_{l\in\{-3,\dots,3\}} \operatorname{corr}\bigl(\hat{x}_f[n],\,\hat{x}_c[n+l]\bigr),
+\rho_{\text{ROI}} = \max_{l\in\{-3,\dots,3\}} \operatorname{corr}\bigl(\hat{x}_f[n],\,\hat{x}_c[n+l]\bigr).
 \end{equation}
-rejecting anti-correlated artifacts ($\rho_{\text{ROI}}<-0.25$) or green AC amplitude outside $[0.01,8.0]$. Corner ambient reference $\boldc_{\text{bg}}(t)$ rejects severe common-mode flicker when $\abs{\mathrm{BPM}-\mathrm{BPM}_{\text{bg}}}\le 3.0$, $\mathrm{SNR}_{\text{bg}}\ge 3.0\text{ dB}$, and $\sigma(G_{\text{bg,band}})\ge 0.85\max(\sigma(G_{\text{band}}),0.25)$.
+Flag extreme disagreement ($\rho_{\text{ROI}}<-0.25$) or green AC standard deviation outside $[0.01,8.0]$. The corner ambient reference $\boldc_{\text{bg}}(t)$ rejects severe common-mode flicker when $\abs{\mathrm{BPM}-\mathrm{BPM}_{\text{bg}}}\le 3.0$, $\mathrm{SNR}_{\text{bg}}\ge 3.0\text{ dB}$, and $\sigma(G_{\text{bg,band}})\ge 0.85\max(\sigma(G_{\text{band}}),0.25)$.
 
-\begin{proposition}[Asymptotic distribution of spatial coherence]\label{prop:rho}
-$\rho_{\text{ROI}}\in[-1,1]$. Under the null hypothesis of two independent stationary Gaussian band-limited sequences, $\operatorname{artanh}(\rho_{\text{ROI}})$ is asymptotically $\mathcal{N}(0, 1/(N_{\text{eff}}-3))$ with effective sample size $N_{\text{eff}} = N(f_{\text{high}}-f_{\text{low}})/f_s$. Consequently, the cutoff $-0.25$ corresponds to $z \approx -0.255\sqrt{N_{\text{eff}}-3}$, whose false-accept tail decays exponentially in $N_{\text{eff}}$.
+\begin{proposition}[Scope of the spatial coherence gate]\label{prop:rho}
+For valid lags with nonzero variance, $\rho_{\rm ROI}\in[-1,1]$. If every fixed-lag correlation converges in probability to zero under an independence null, the probability of passing this gate alone approaches one.
 \end{proposition}
-
 \begin{proof}
-Boundedness follows from Cauchy--Schwarz. Fisher's variance-stabilizing transformation gives $\operatorname{artanh}(r)\sim\mathcal{N}(\operatorname{artanh}\rho, 1/(N_{\text{eff}}-3))$. Bandpass filtering to $[0.72,3.00]\text{ Hz}$ at $f_s=30\text{ Hz}$ retains bandwidth fraction $0.076$, scaling the effective degrees of freedom accordingly.
+Cauchy--Schwarz bounds each correlation. For any $\epsilon>0$, the probability that any of the seven absolute correlations exceeds $\epsilon$ is at most the sum of their seven tail probabilities. Each tends to zero. Thus the maximum converges to zero, above the cutoff $-0.25$.
 \end{proof}
+The maximum of dependent lag estimates does not have the usual single-correlation Fisher null law. Temporal dependence also changes the sampling variance. This gate flags extreme disagreement. Estimate its operating characteristics on held-out recordings with the same filtering, lag search and sampling schedule.
 
 % ============================================================================
-\section{Facial Alignment, Kinematics, Ocular Drowsiness, and Motion Magnification}
+\section{Facial motion, eye closure and magnification}
 
 \subsection{Eye-Line Affine Normalization and Primary Subject Tracking}
-Given outer eye corners $\mathbf{p}_{33}=(x_{33},y_{33})^\top$ and $\mathbf{p}_{263}=(x_{263},y_{263})^\top$ with inter-ocular distance $\mathrm{IOD}=\norm{\mathbf{p}_{263}-\mathbf{p}_{33}}_2$, head roll angle and midpoint are
+Let $(d_x,d_y)=\mathbf p_{263}-\mathbf p_{33}$, with $\mathrm{IOD}=\sqrt{d_x^2+d_y^2}$. Reverse both components when $d_x<0$. For coincident corners (both magnitudes below $10^{-6}$), use zero roll. Otherwise set
 \begin{equation}\label{eq:roll}
-\theta_{\text{roll}} = \operatorname{atan2}\bigl(y_{263}-y_{33},\,\max(\abs{x_{263}-x_{33}}, 10^{-4})\bigr), \qquad \mathbf{m} = \frac{\mathbf{p}_{33}+\mathbf{p}_{263}}{2}.
+\theta_{\rm roll}=\operatorname{atan2}(d_y,\max(d_x,10^{-6})),\qquad \mathbf m=(\mathbf p_{33}+\mathbf p_{263})/2.
 \end{equation}
-Each 2D landmark $\mathbf{p}_j$ is rotated into upright coordinates via
+Skip rotation below $0.5^\circ$ in absolute value. Otherwise use
 \begin{equation}\label{eq:rotate}
 \mathbf{p}_j^{\text{align}} = R(-\theta_{\text{roll}})(\mathbf{p}_j - \mathbf{m}) + \mathbf{m}, \qquad R(\phi) = \begin{bmatrix}\cos\phi & -\sin\phi \\ \sin\phi & \cos\phi\end{bmatrix}\in SO(2).
 \end{equation}
@@ -357,13 +394,13 @@ Because $R(-\theta_{\text{roll}})\in SO(2)$ is orthogonal, $\norm{\mathbf{p}_i^{
 $R^\top R = I$ implies $\norm{R(\mathbf{p}_i-\mathbf{m})-R(\mathbf{p}_j-\mathbf{m})}_2 = \norm{R(\mathbf{p}_i-\mathbf{p}_j)}_2 = \norm{\mathbf{p}_i-\mathbf{p}_j}_2$.
 \end{proof}
 
-In multi-face scenes ($K\le 3$), the tracked subject $i^*$ maximizes continuity relative to $\mathbf{b}_{\text{prev}}=(x_p,y_p,w_p,h_p)$:
+Without a previous box, choose the largest face. For multiple positive-area candidates, the tracked subject $i^*$ maximizes continuity relative to $\mathbf{b}_{\text{prev}}=(x_p,y_p,w_p,h_p)$:
 \begin{equation}\label{eq:track}
 i^* = \argmax_{i\in\{1,\dots,K\}} \left[ 2.0\,\mathrm{IoU}(\mathbf{b}_i,\mathbf{b}_{\text{prev}}) - 0.5\,\frac{\norm{\mathbf{c}_i-\mathbf{c}_{\text{prev}}}_2}{\max(w_p,h_p,40)} + 0.45\,\frac{A_i}{\max_j A_j} \right].
 \end{equation}
 
-\begin{proposition}[Scale-free association and anti-hijacking]\label{prop:track}
-The objective in \eqref{eq:track} is bounded above by $2.45$, and both the area term $A_i/\max_j A_j\in[0,1]$ and the center term (when $\max(w_p,h_p)\ge 40$) are invariant to global image rescaling. Any non-overlapping newcomer ($\mathrm{IoU}=0$) with normalized displacement exceeding $0.9$ scores strictly below $0$, whereas a perfectly overlapping incumbent scores at least $2.0$.
+\begin{proposition}[Bounds on association scores]\label{prop:track}
+The objective in \eqref{eq:track} is bounded above by $2.45$, and both the area term $A_i/\max_j A_j\in[0,1]$ and the center term (when $\max(w_p,h_p)\ge 40$ at both scales, ignoring rounding) are invariant to global image rescaling. Any non-overlapping newcomer ($\mathrm{IoU}=0$) with normalized displacement exceeding $0.9$ scores strictly below $0$, whereas a perfectly overlapping incumbent scores at least $2.0$.
 \end{proposition}
 
 \begin{proof}
@@ -380,66 +417,70 @@ Let $\alpha(f_c,\Delta t)=\bigl(1+\frac{1}{2\pi f_c\Delta t}\bigr)^{-1}$. For AU
 \end{align}
 with defaults $f_{\min}=1.6\text{ Hz}$, $\beta=0.16$, $f_d=1.0\text{ Hz}$.
 
-\begin{theorem}[BIBO stability, unit DC gain, and hard lag bound]\label{thm:oneeuro}
-For any $\alpha\in(0,1]$, the scalar recursion $\hat{x}_t=\alpha x_t+(1-\alpha)\hat{x}_{t-1}$ is BIBO stable with pole $1-\alpha\in[0,1)$, has unit DC gain, and exhibits low-frequency phase delay $\tau_g \le 1/(2\pi f_c)$. Because \eqref{eq:oneeuro2} enforces $f_{c,t}\ge f_{\min}$ componentwise, the filter satisfies the uniform lag bound
+\begin{theorem}[Stability and mean age of the smoothed signal]\label{thm:oneeuro}
+With initial state $x_0$ and positive time steps, each component stays in the convex hull of its past samples. The mean age $a_t$ of its realized weights satisfies
 \begin{equation}\label{eq:lagbound}
-\tau_g \;\le\; \frac{1}{2\pi f_{\min}} \;\approx\; 99.5\text{ ms},
+a_t\le C=(2\pi f_{\min})^{-1}\approx99.5\text{ ms}.
 \end{equation}
-while high-velocity micro-expressions increase $f_{c,t}$ and drive $\tau_g\to 0$.
 \end{theorem}
-
 \begin{proof}
-The transfer function $H(z)=\alpha/(1-(1-\alpha)z^{-1})$ has a single pole at $z=1-\alpha\in[0,1)$ and impulse response sum $\sum_{k\ge 0}\alpha(1-\alpha)^k=1$. Matching the $-3\text{ dB}$ cutoff yields $f_c=\alpha/(2\pi\Delta t(1-\alpha))$ and low-frequency phase delay $\tau_g=(2\pi f_c)^{-1}$. Monotonicity of $f_c\mapsto(2\pi f_c)^{-1}$ and $f_{c,t}\ge f_{\min}$ yield \eqref{eq:lagbound}.
+Each update mixes two values with nonnegative weights summing to one. The new sample has age zero. The old weights age by $\Delta t$ and are scaled by $1-\alpha_t$. Starting from $a_0=0$, induction gives
+\[
+ a_t=(1-\alpha_t)(a_{t-1}+\Delta t)
+ \le \frac{C}{C+\Delta t}(C+\Delta t)=C.
+\]
+For clamped time steps the argument uses the effective elapsed times. This bounds an average, not the time at which an event crosses a threshold.
 \end{proof}
+For fixed $\alpha$ and $\Delta t$, $H(z)=\alpha/(1-(1-\alpha)z^{-1})$ has unit DC gain and DC group delay $\Delta t(1-\alpha)/\alpha$. The parameter $f_c$ comes from the time constant. The digital half-power frequency, when it exists, solves $\cos\omega=1-\alpha^2/[2(1-\alpha)]$. For $f_c=1.6$ Hz at 30 Hz it is about 1.390 Hz. The adaptive recursion has no single time-invariant transfer function.
 
-\subsection{FACS Action Units, Asymmetry, Gaze, Lip Oscillation, and Ocular Drowsiness}
+\subsection{Action units, gaze, mouth movement and eye closure}
 Nine bilateral blendshape pairs define facial asymmetry $A_{\text{asym}}=\frac{1}{9}\sum_{k=1}^9\abs{L_k-R_k}\in[0,1]$. Gaze aversion is
 \begin{equation}\label{eq:gaze}
 g_{\text{aversion}} = \unit{\sqrt{\left(\frac{\abs{I_L-O_L}+\abs{I_R-O_R}}{2}\right)^2 + \left(\frac{\abs{U_L-D_L}+\abs{U_R-D_R}}{2}\right)^2}}.
 \end{equation}
-Over a $0.7\text{ s}$ window of lip aperture $a_{\text{lip}}(t)$, articulatory oscillation is separated from static open-mouth poses via
+Use jaw opening plus half the sum of left and right lower-lip depression and $0.4$ times the sum of funnel and pucker scores. With landmarks alone use the inner-lip gap divided by $\max(\mathrm{IOD},10^{-4})$. For at least three samples over a $0.7\text{ s}$ window of lip aperture $a_{\text{lip}}(t)$, articulatory oscillation is separated from static open-mouth poses via
 \begin{equation}\label{eq:liposc}
 m_{\text{lip}}(t) = \sigma(a_{\text{lip}}) + 0.5\,\overline{\abs{\Delta a_{\text{lip}}}}.
 \end{equation}
-Inside the inner-lip polygon $\Omega_{\text{lip}}$ (when $\norm{\mathbf{p}_{14}-\mathbf{p}_{13}}_2/\mathrm{IOD}\ge 0.045$), tongue protrusion fraction $f_{\text{tongue}}=\abs{\{(x,y)\in\Omega_{\text{lip}}: 60\le Y\le 230,\, C_r\ge 140,\, 85\le C_b\le 135\}}/\abs{\Omega_{\text{lip}}}$ yields $s_{\text{tongue}}=\max\bigl(s_{\text{closed}},\unit{(f_{\text{tongue}}-0.18)/0.45}\bigr)$.
+Let $s_c=\clip(0.45p+0.35a+0.25ur,0,0.7)$ for cheek puff $p$, absolute left--right mouth difference $a$, pucker $u$ and mean lip roll $r$. When the normalized inner-lip gap is at least $0.045$ and the polygon is usable, let $f$ be the fraction of its pixels with $60\le Y\le230$, $C_r\ge140$ and $85\le C_b\le135$. Use $\max(s_c,\unit{(f-0.18)/0.45})$ as an oral activity proxy. Otherwise use $s_c$.
 
 \begin{proposition}[Static-pose nulling of the oscillation detector]\label{prop:liposc}
-If $a_{\text{lip}}(t)$ is constant on the window, $m_{\text{lip}}=0$. For a full-swing sinusoid of amplitude $A$, $m_{\text{lip}}\ge A/\sqrt{2}$. Moreover, $m_{\text{lip}}$ is invariant to additive offsets of $a_{\text{lip}}$.
+If $a_{\text{lip}}(t)$ is constant on the window, $m_{\text{lip}}=0$. For a sinusoid of amplitude $A$ sampled uniformly over whole cycles without duplicating the endpoint, at a discrete frequency other than DC or Nyquist, $m_{\text{lip}}\ge A/\sqrt{2}$. Moreover, $m_{\text{lip}}$ is invariant to additive offsets of $a_{\text{lip}}$.
 \end{proposition}
 
 \begin{proof}
-A constant sequence has zero variance and zero first differences; a sinusoid of amplitude $A$ has $\sigma=A/\sqrt{2}$ and non-negative difference term. Additive constants cancel in both terms.
+A constant sequence has zero variance and zero first differences; the sampled sinusoid has mean zero and mean square $A^2/2$ by the finite geometric sum, so $\sigma=A/\sqrt{2}$ and non-negative difference term. Additive constants cancel in both terms.
 \end{proof}
-
-Resting per-eye blink baselines track via slow EMA ($b_{L,t}=0.992\,b_{L,t-1}+0.008\,\text{blink}_L$), yielding $\Delta_L=\max(0,\text{blink}_L-b_L)$ and $\Delta_R=\max(0,\text{blink}_R-b_R)$. Single-eye-capable blink detection triggers at $\max(\Delta_L,\Delta_R)\ge 0.32$. Rolling $20\text{ s}$ drowsiness ($\mathrm{PERCLOS}$) uses bilateral droop $d=\min(\Delta_L,\Delta_R)$ (or the open eye if one baseline exceeds $0.55$):
+The yawn flag requires jaw opening at least $0.35$ with mean absolute aperture change below $0.08$ for at least 1 s. It persists for 4 s after the last qualifying observation.
+When calibrated values are unavailable, per-eye blink baselines use a slow EMA ($b_{L,t}=0.992\,b_{L,t-1}+0.008\,\text{blink}_L$), yielding $\Delta_L=\max(0,\text{blink}_L-b_L)$ and $\Delta_R=\max(0,\text{blink}_R-b_R)$. Single-eye-capable blink detection triggers at $\max(\Delta_L,\Delta_R)\ge 0.32$. Rolling $20\text{ s}$ drowsiness ($\mathrm{PERCLOS}$) uses bilateral droop $d=\min(\Delta_L,\Delta_R)$ (use $\Delta_R$ if $b_L\ge0.55$, otherwise $\Delta_L$ if $b_R\ge0.55$):
 \begin{equation}\label{eq:perclos}
 \mathrm{PERCLOS}(t) = \frac{1}{\abs{W_{20\text{s}}}}\sum_{\tau\in W_{20\text{s}}} \Ind\bigl(d(\tau)\ge 0.38\bigr).
 \end{equation}
 
-\begin{lemma}[Unbiasedness and $O(1)$ maintenance of PERCLOS]\label{lem:perclos}
-$\mathrm{PERCLOS}(t)\in[0,1]$. For exchangeable indicators with closure probability $p$, $\E[\mathrm{PERCLOS}]=p$ and $\Var(\mathrm{PERCLOS})=p(1-p)/n$ ($n=20f_s$). It is maintainable in $\Theta(1)$ time per frame via a ring buffer and running counter.
+\begin{lemma}[Sampling variability of PERCLOS]\label{lem:perclos}
+For a fixed count $n$ of exchangeable Bernoulli indicators with common probability $p$ and pair covariance $c$, the sample mean lies in $[0,1]$, has expectation $p$ and variance $[p(1-p)+(n-1)c]/n$ for $n\ge2$.
 \end{lemma}
-
 \begin{proof}
-$\mathrm{PERCLOS}$ is the sample mean of $n$ Bernoulli variables; enqueuing one indicator and dequeuing the oldest updates the sum in two additions.
+Expand the variance of the sum into $n$ variances and $n(n-1)$ ordered covariances, then divide by $n^2$. Independent indicators give $c=0$. Identical indicators give variance $p(1-p)$ for every $n$.
 \end{proof}
+The monitor counts observed frames, returning zero for an empty history. With irregular sampling this differs from a duration-weighted closure fraction. Each timestamp enters and leaves the queue once, giving amortized constant work per update.
 
 \subsection{Eulerian Temporal Motion Magnification}
 Given Gaussian-blurred frames $\{G_\sigma*I(t)\}_{t=1}^T$ ($T=32$) with temporal mean $\bar{I}=\frac{1}{T}\sum_t G_\sigma*I(t)$, micro-motion in $\mathcal{A}=[0.8,6.0]\text{ Hz}$ is amplified by $\alpha=8.0$:
 \begin{equation}\label{eq:magnify}
-I_{\text{mag}}(x,y,T) = \clip\!\left(I(x,y,T) + \alpha\cdot\operatorname{iFFT}_t\!\Bigl(\Ind_{\mathcal{A}}(f)\,\operatorname{FFT}_t\bigl(G_\sigma*I-\bar{I}\bigr)\Bigr)_{t=T},\; 0,\; 255\right).
+I_{\text{mag}}(x,y,T) = \clip\!\left(I(x,y,T) + \alpha\cdot\operatorname{irFFT}_t\!\Bigl(\Ind_{\mathcal{A}}(f)\,\operatorname{rFFT}_t\bigl(G_\sigma*I-\bar{I}\bigr)\Bigr)_{t=T},\; 0,\; 255\right).
 \end{equation}
 
-\begin{theorem}[DC preservation, exact passband gain, and Parseval bound]\label{thm:magnify}
-Let $r_t$ denote the reconstructed band-limited residual in \eqref{eq:magnify}. Then: (i) $\frac{1}{T}\sum_{t=1}^T r_t = 0$, preserving frame DC luminance; (ii) the frequency-domain gain is $1+\alpha$ on $\mathcal{A}$ and $1$ outside $\mathcal{A}$; and (iii) the per-frame correction obeys
+\begin{theorem}[Temporal residual and energy bound]\label{thm:magnify}
+At each pixel and channel, the full reconstructed residual $r$ has zero temporal mean. For $\alpha\ge0$,
 \[
-\abs{\alpha r_T} \;\le\; \alpha\norm{r}_2 \;\le\; \alpha\sqrt{T}\max_{1\le t\le T}\abs{G_\sigma*I(t)-\bar{I}}.
+\abs{\alpha r_T}\le\alpha\norm{r}_2\le\alpha\sqrt{T}\max_t\abs{G_\sigma*I(t)-\bar I}.
 \]
 \end{theorem}
-
 \begin{proof}
-(i) Since $0\notin\mathcal{A}$, the zero-frequency bin is zeroed, so $r_t$ has zero temporal mean. (ii) For $f\neq 0$, $\widehat{G_\sigma*I-\bar{I}}(f)=\widehat{G_\sigma*I}(f)$, giving multiplier $1+\alpha\Ind_{\mathcal{A}}(f)$. (iii) By Parseval's theorem, $\norm{r}_2^2 = \frac{1}{T}\sum_{f\in\mathcal{A}}\abs{B(f)}^2 \le \frac{1}{T}\sum_f\abs{B(f)}^2 = \norm{G_\sigma*I-\bar{I}}_2^2 \le T\max_t\abs{G_\sigma*I(t)-\bar{I}}^2$; since $\abs{r_T}\le\norm{r}_2$, taking square roots completes the proof.
+The mask suppresses DC. In the full Fourier basis the symmetric binary mask is an orthogonal projection. By Parseval it cannot increase the Euclidean norm. Apply $\norm v_\infty\le\norm v_2\le\sqrt T\norm v_\infty$ to bound the last entry.
 \end{proof}
+For a spatial Fourier mode $\xi$ under periodic boundaries the full-block gain before clipping is $1+\alpha\widehat G_\sigma(\xi)\Ind_{\mathcal A}(\abs f)$. The blur attenuates spatial detail. The live renderer uses the last sample of each overlapping block (8 to 32 frames) and clips to 8-bit values. A zero block mean does not imply unchanged frame brightness or an unchanged output mean after clipping.
 
 % ============================================================================
 \section{Lip-Gated Vocal Micro-Acoustics and Mel Cepstral Features}
@@ -453,90 +494,99 @@ where the noise floor updates during non-speech via
 \begin{equation}\label{eq:noisefloor}
 N_{\text{floor}} \leftarrow 0.96\,N_{\text{floor}} + 0.04\,\min(\mathrm{rms}_{\text{tail}}, 0.05).
 \end{equation}
-A speaker latch tracks lip oscillation ($m_{\text{lip}}\ge 0.015 \implies t_{\text{lip}}=t+0.55\text{ s}$), tagging audio as \texttt{self\_speech} iff $t\le t_{\text{lip}}$. The HUD meter level is $L_{\text{mic}}=\unit{(20\log_{10}\max(\mathrm{rms}_{150\text{ms}},10^{-5})+55)/45}$.
+Speech requires at least a quarter of the latest up to 16 frame flags to be active. Lip motion at least $0.015$ extends a latch through $t+0.55$ s. With visible face and available lip motion, speech inside that latch is tagged as self-speech. Without those cues, detected speech uses the audio-only fallback. The meter shows
+\[
+ L_{\rm mic}=\unit{(20\log_{10}\max(\mathrm{rms}_{150\text{ms}},10^{-5})+55)/45}.
+\]
 
 \begin{lemma}[EMA variance reduction and settling time]\label{lem:ema}
-For $y_t=\alpha x_t+(1-\alpha)y_{t-1}$ with white input of variance $\sigma^2$ and $\alpha\in(0,1]$,
+For $y_t=\alpha x_t+(1-\alpha)y_{t-1}$ in steady state with white input of variance $\sigma^2$ and $\alpha\in(0,1)$,
 \begin{equation}\label{eq:emavar}
-\Var(y) = \sigma^2\frac{\alpha}{2-\alpha}, \qquad N_{\text{eff}} = \frac{2-\alpha}{\alpha}, \qquad k_{95\%} = \frac{\ln(0.05)}{\ln(1-\alpha)}.
+\Var(y) = \sigma^2\frac{\alpha}{2-\alpha}, \qquad N_{\text{eff}} = \frac{2-\alpha}{\alpha}, \qquad k_{95\%} = \left\lceil\frac{\ln(0.05)}{\ln(1-\alpha)}\right\rceil.
 \end{equation}
-For $\alpha=0.04$, $N_{\text{eff}}=49$ and $k_{95\%}\approx 74$ frames ($\approx 1.5\text{ s}$ at $20\text{ ms}$ hop).
+For $\alpha=0.04$, $N_{\rm eff}=49$ and $k_{95\%}=74$ eligible updates. At $\alpha=1$ the output is the input and settling takes one update. The noise floor updates once per quiet analysis call. Its elapsed settling time depends on call cadence and speech activity.
 \end{lemma}
 
 \begin{proof}
 Unrolling $y_t=\alpha\sum_{k\ge 0}(1-\alpha)^k x_{t-k}$ and summing the geometric series $\alpha^2\sigma^2\sum_{k\ge 0}(1-\alpha)^{2k} = \sigma^2\alpha/(2-\alpha)$ gives \eqref{eq:emavar}. Solving $(1-\alpha)^k=0.05$ gives $k_{95\%}$.
 \end{proof}
 
-\begin{theorem}[False-alarm behavior of the $2.2\times$ VAD gate]\label{thm:vad}
-Under \eqref{eq:noisefloor}, $N_{\text{floor}}$ remains in $[\min(\mathrm{rms}_{\text{tail}},0.05),\max(N_{\text{floor},0},0.05)]$. For stationary Gaussian background RMS with mean $\mu_b$ and standard deviation $\sigma_b$, the false-alarm probability $\Prob(\mathrm{rms}\ge 2.2\mu_b)=Q(1.2\mu_b/\sigma_b)$ decreases monotonically in the background coherence $\mu_b/\sigma_b$.
-\end{theorem}
-
+\begin{lemma}[Noise floor bounds]\label{thm:vad}
+If $0\le N_0\le0.05$, then every updated floor belongs to $[0,0.05]$.
+\end{lemma}
 \begin{proof}
-Convexity of \eqref{eq:noisefloor} preserves the stated interval by induction. Standardizing $2.2\mu_b = \mu_b + 1.2\mu_b$ by $\sigma_b$ yields the Gaussian tail $Q(1.2\mu_b/\sigma_b)$, which is strictly decreasing in $\mu_b/\sigma_b$.
+Each update is a convex combination of the previous floor and a clipped nonnegative RMS value. The floor can remain below the current observation. For example, $N_0=0.0027$ and input $0.04$ give $N_1=0.004192$.
 \end{proof}
+For a Gaussian approximation $R\sim\mathcal N(\mu_b,\sigma_b^2)$ to background RMS, the probability of exceeding a fixed threshold $2.2\mu_b$ is $Q(1.2\mu_b/\sigma_b)$, where $Q=1-\Phi$. Actual RMS is nonnegative. The adaptive threshold, ZCR gate and correlated frame votes require separate false-alarm measurement.
 
-\subsection{Boersma Autocorrelation \texorpdfstring{$F_0$}{F0}, \texorpdfstring{$\mathrm{HNR}$}{HNR}, Octave Rejection, Jitter, and Shimmer}
-On centered frame $x[n]$ multiplied by Hann window $h[n]$, the Boersma-corrected autocorrelation is
+\subsection{Autocorrelation \texorpdfstring{$F_0$}{F0}, \texorpdfstring{$\mathrm{HNR}$}{HNR}, octave checks, jitter and shimmer}
+For centered samples $e[n]$, set $x[n]=e[n]h[n]$ with Hann window $h$. Write $r_x[\tau]=\sum_n x[n]x[n+\tau]$ over valid pairs, and similarly for $r_h$. When $r_x[0]>10^{-12}$, the Boersma-corrected autocorrelation is
 \begin{equation}\label{eq:boersma}
 r_{\text{corr}}[\tau] = \clip\!\left(\frac{r_x[\tau]/r_x[0]}{\max(r_h[\tau]/r_h[0],\,0.15)},\;-1,\;1\right).
 \end{equation}
-Searching $\tau\in[\lfloor f_s/400\rfloor,\lfloor f_s/75\rfloor]$, if $r_{\max}=\max_\tau r_{\text{corr}}[\tau]\ge 0.42$ at $\tau_0$, parabolic interpolation refines the lag:
+Write $r=r_{\text{corr}}$. Searching $\tau\in[\lfloor f_s/400\rfloor,\lfloor f_s/75\rfloor]$, if $r_{\max}=\max_\tau r_{\text{corr}}[\tau]\ge 0.42$ at $\tau_0$, parabolic interpolation refines the lag:
 \begin{equation}\label{eq:parabolic}
 \delta = \clip\!\left(\frac{r[\tau_0-1]-r[\tau_0+1]}{2(r[\tau_0-1]-2r[\tau_0]+r[\tau_0+1])},\;-0.5,\;0.5\right), \qquad F_0 = \frac{f_s}{\tau_0+\delta},
 \end{equation}
 \begin{equation}\label{eq:hnr}
 \mathrm{HNR}_{\text{dB}} = 10\log_{10}\!\left(\frac{\clip(r_{\max},10^{-4},0.9999)}{1-\clip(r_{\max},10^{-4},0.9999)}\right).
 \end{equation}
-Across $K\ge 4$ voiced frames with periods $T_i=1/F_{0,i}$ and amplitudes $A_i=\mathrm{rms}_i$:
+Use $\delta=0$ for unavailable neighbors or a denominator of magnitude at most $10^{-12}$. Use the accepted integer-lag correlation in the HNR formula after any octave correction. Across $K\ge 4$ voiced frames with periods $T_i=1/F_{0,i}$ and amplitudes $A_i=\mathrm{rms}_i$:
 \begin{align}
 \mathrm{Jitter}_{\%} &= \clip\!\left(\frac{100}{\overline{T}(K-1)}\sum_{i=1}^{K-1}\abs{T_{i+1}-T_i},\;0,\;15\right), \label{eq:jitter}\\
 \mathrm{Shimmer}_{\%} &= \clip\!\left(\frac{100}{\overline{A}(K-1)}\sum_{i=1}^{K-1}\abs{A_{i+1}-A_i},\;0,\;30\right). \label{eq:shimmer}
 \end{align}
 
-\begin{theorem}[Window-unbiasedness of Boersma autocorrelation]\label{thm:boersma}
-Let $x[n]=e[n]h[n]$ with $e$ stationary of autocorrelation $r_e$ and $h$ a deterministic symmetric window. Then $\E[r_x[\tau]]=r_e[\tau]r_h[\tau]$, so $r_x[\tau]/r_h[\tau]$ is unbiased for $r_e[\tau]$ at every lag. The $0.15$ denominator floor bounds variance inflation by at most $1/0.15^2 \approx 44.4$.
+These measures compare successive voiced frame estimates. They are proxies for cycle-to-cycle jitter and shimmer.
+
+\begin{theorem}[Unnormalized window correction]\label{thm:boersma}
+For a stationary real process $e$ with autocorrelation $R_e$ and deterministic window $h$, $\E[r_x[\tau]]=R_e[\tau]r_h[\tau]$. Thus $r_x[\tau]/r_h[\tau]$ is unbiased where $r_h[\tau]\ne0$.
 \end{theorem}
-
 \begin{proof}
-By determinism of $h$, $\E[x[n]x[n+\tau]]=r_e[\tau]h[n]h[n+\tau]$; summing over $n$ yields $\E[r_x[\tau]]=r_e[\tau]r_h[\tau]$. Dividing by $\max(r_h[\tau]/r_h[0],0.15)$ scales standard deviation by at most $1/0.15$.
+Each summand has expectation $h[n]h[n+\tau]R_e[\tau]$. Sum over valid pairs. Dividing the normalized statistic by a deterministic factor at least $0.15$ amplifies its variance by at most $1/0.15^2$ before clipping. Estimating the mean, random normalization by $r_x[0]$, flooring and clipping change the estimator, so the first identity alone gives no unbiasedness guarantee for \eqref{eq:boersma}.
 \end{proof}
 
-\begin{corollary}[Exact periodic-to-aperiodic power ratio]\label{cor:hnr}
-If $x=s+w$ with $s$ periodic of power $P_s$ and $w$ white of power $P_w$, then at the period lag $r_{\max}=P_s/(P_s+P_w)$ and $\mathrm{HNR}_{\text{dB}}=10\log_{10}(P_s/P_w)$ exactly.
+\begin{corollary}[Population HNR]\label{cor:hnr}
+Let $s$ be a zero-mean random-phase periodic signal with integer period $T>0$ and power $P_s>0$. Let $w$ be uncorrelated with $s$ at every lag and white with power $P_w>0$. For $e=s+w$ the population ratio $R_e[T]/R_e[0]=P_s/(P_s+P_w)$.
 \end{corollary}
+\begin{proof}
+Periodicity gives $R_s[T]=P_s$ and whiteness gives $R_w[T]=0$. At zero lag the powers add. The unclipped log odds of this population ratio in decibels are $10\log_{10}(P_s/P_w)$. A selected finite-window peak is only an estimate.
+\end{proof}
 
-\begin{proposition}[$O(h^2)$ accuracy of parabolic lag refinement]\label{prop:parabolic}
-For $r\in C^3$ with true maximum $\tau_0^\star\in[\tau_0-h,\tau_0+h]$, the vertex estimator \eqref{eq:parabolic} satisfies
+\begin{proposition}[Accuracy of parabolic refinement]\label{prop:parabolic}
+Let the true interior maximum be at $t_*=t_0+u$ with $\abs u\le h/2$, where $h$ is the grid spacing. Assume $r\in C^4$ nearby and $r''(t_*)<0$ bounded away from zero. Before clipping, the physical offset $\hat u=h\delta$ from three samples at $t_0-h,t_0,t_0+h$ satisfies
 \[
-\delta - \delta^\star = \frac{h^2}{6}\frac{r'''(\xi)}{\abs{r''(\tau_0^\star)}} + O(h^3),
+ \hat u-u=-\frac{r'''(t_*)}{6r''(t_*)}(h^2-3u^2)+O(h^3).
 \]
-reducing integer-lag quantization error from $O(h)$ to $O(h^2)$.
 \end{proposition}
-
 \begin{proof}
-The quadratic interpolant $p$ through $\tau_0\pm h$ has derivative error $p'(\delta^\star)-r'(\delta^\star)=-\frac{h^2}{6}r'''(\xi)+O(h^3)$. Expanding $0=p'(\delta)=p'(\delta^\star)+p''(\delta^\star)(\delta-\delta^\star)+O(h^3)$ and using $r'(\delta^\star)=0$ yields the stated bias.
+For the quadratic interpolant $p$, the centered differences give
+$p'(t_0)=r'(t_0)+h^2r'''(t_0)/6+O(h^3)$ and
+$p''=r''(t_0)+O(h^2)$. Taylor expansion of $r'(t_0+u)=0$ gives
+$p'(t_*)=r'''(t_*)(h^2-3u^2)/6+O(h^3)$. Use $\hat u-u=-p'(t_*)/p''$. Projection onto $[-h/2,h/2]$ cannot increase distance to a true offset in that interval. Flat peaks and noisy data fall outside this deterministic approximation.
 \end{proof}
 
-To prevent octave-halving errors, let $A_1,A_2$ be the spectral magnitudes at $F_0, 2F_0$ and define $\mathrm{H1\text{-}H2}_{\text{dB}}=20\log_{10}(A_1/A_2)$ and $\rho_{2:1}=(P(2F_0)+P(3F_0))/\sum_{k=1}^4 P(kF_0)$.
-
-\begin{lemma}[Monotone likelihood-ratio octave test]\label{lem:octave}
-Between candidate periods $T$ and $2T$, the decision rule preferring $T$ when $\rho_{2:1}\ge \frac{1}{2}$ is a monotone likelihood-ratio test whose error probability decreases with $\mathrm{HNR}$.
-\end{lemma}
-
-\begin{proof}
-At lag $2T$, odd harmonics are anti-correlated relative to $T$, reducing normalized autocorrelation in proportion to $1-\rho_{2:1}$; thus the lag-energy ratio is strictly monotone in $\rho_{2:1}$, with decision boundary at $\frac{1}{2}$.
-\end{proof}
+\paragraph{Octave heuristic.} For interpolated spectral magnitudes $A_k$ at $kF_0$, use
+\[
+ \mathrm{H1\!-\!H2}_{\rm dB}=20\log_{10}\frac{\max(A_1,10^{-8})}{\max(A_2,10^{-8})},
+ \qquad \rho_{2:1}=\frac{A_2^2+A_3^2}{\max(\sum_{k=1}^4 A_k^2,10^{-12})}.
+\]
+When $\rho_{2:1}\ge0.5$ and $2F_0$ is allowed, the code tests the rounded half-lag. It refines that lag only if it is in range and has correlation at least $0.42$. For an exactly periodic waveform the correlations at $T$ and $2T$ are equal. Odd harmonics change sign at $T/2$. The statistic groups harmonics two and three, so it is not an even-versus-odd power test. A likelihood-ratio interpretation would require a model for both hypotheses.
 
 \subsection{Mel Filterbank MFCCs, \texorpdfstring{$\Delta\mathrm{MFCC}$}{Delta-MFCC}, and Spectral Tilt}
 Frequency is warped onto the Mel scale ($f_{\text{mel}}=2595\log_{10}(1+f/700)$) across $M=26$ triangular filters $H_m[k]$ ($f\in[80,f_s/2]\text{ Hz}$). From power spectrum $P[k]=\abs{X[k]}^2$, the 13 orthonormal Type-II DCT coefficients give:
 \begin{equation}\label{eq:mfcc}
 E_{\text{mel}}[m] = \sum_k H_m[k]P[k], \qquad \mathbf{c}_t[i] = \mathrm{DCT}\text{-II}\bigl(\ln\max(\mathbf{E}_{\text{mel}},10^{-10})\bigr)_i,\quad i=0,\dots,12.
 \end{equation}
-Articulatory velocity $v_{\Delta\text{MFCC}}=\unit{\frac{1}{8(K-1)}\sum_{t=1}^{K-1}\norm{\mathbf{c}_{t+1}-\mathbf{c}_t}_2}$ and pressed-phonation tilt
+For $K\ge2$ valid coefficient vectors, define the normalized change
+\[
+ v_{\Delta\text{MFCC}}=\unit{\frac{1}{8(K-1)}\sum_{t=1}^{K-1}\norm{\mathbf{c}_{t+1}-\mathbf{c}_t}_2}.
+\]
+For fewer vectors return zero. Define spectral tilt by
 \begin{equation}\label{eq:tilt}
 T_{\text{tilt,dB}} = \operatorname{median}\!\left(10\log_{10}\frac{\sum_{f\in[1000,4000]}P(f)+10^{-10}}{\sum_{f\in[100,1000)}P(f)+10^{-10}}\right)
 \end{equation}
-combine into base vocal tension:
+The base score uses jitter, HNR, the pause fraction and spectral tilt. Set $P_{\rm pause}=1-\text{speech fraction}$ for a speech fraction of at least $0.12$, else zero. Then
 \begin{equation}\label{eq:vtension}
 \begin{aligned}
 T_{\text{vocal,base}} = \clip\Bigl(&
@@ -544,7 +594,7 @@ T_{\text{vocal,base}} = \clip\Bigl(&
 &+ 0.23\,\unit{\frac{P_{\text{pause}}-0.35}{0.45}} + 0.10\,\unit{\frac{T_{\text{tilt,dB}}+8}{16}},\;0,\;1\Bigr).
 \end{aligned}
 \end{equation}
-
+Use zero for missing terms and return zero base tension without self-speech. The fusion stage can combine this score with subject-relative deviations.
 \begin{proposition}[Bounded Mel energy partition and convex vocal tension]\label{prop:mel}
 $H_m[k]\ge 0$ and $\sum_{m=1}^M H_m[k]\le 2$ for every bin $k$, so $0\le\sum_m E_{\text{mel}}[m]\le 2\sum_k P[k]$. Furthermore, \eqref{eq:vtension} is a convex combination ($0.42+0.25+0.23+0.10=1$) of clipped terms, hence in $[0,1]$.
 \end{proposition}
@@ -554,10 +604,10 @@ Each frequency bin lies in the support of at most two overlapping triangular fil
 \end{proof}
 
 % ============================================================================
-\section{Per-Subject Calibration, Trimodal Fusion, and Neural Architectures}
+\section{Personal calibration, fusion and neural models}
 
-\subsection{MAD-Robust Calibration and Persistent Spherical Embeddings}
-Over resting frames ($\text{head motion}\le 0.03$), AU baselines use the Median Absolute Deviation (MAD):
+\subsection{Median and MAD Calibration and Persistent Spherical Embeddings}
+Over eligible resting frames ($\text{head motion}\le 0.03$), AU baselines use the Median Absolute Deviation (MAD):
 \begin{equation}\label{eq:madcal}
 \mu_{\text{AU},j} = \operatorname{median}(u_j), \qquad \sigma_{\text{AU},j} = \max\!\Bigl(1.4826\cdot\operatorname{median}\bigl(\abs{u_j-\mu_{\text{AU},j}}\bigr),\;\sigma(u_j),\;0.03\Bigr),
 \end{equation}
@@ -566,23 +616,23 @@ and subject-relative $z$-scores saturate smoothly:
 z_{\text{raw},j} = \frac{u_j-\mu_{\text{AU},j}}{\sigma_{\text{AU},j}}, \qquad z_j = 6.0\,\tanh\!\left(\frac{z_{\text{raw},j}}{6.0}\right).
 \end{equation}
 
-\begin{theorem}[Consistency and $50\%$ breakdown of the MAD scale]\label{thm:mad}
-If $u\sim\mathcal{N}(\mu,\sigma^2)$, then $c\,\MAD(u)$ with $c=1/\Phi^{-1}(3/4)\approx 1.482602$ is a consistent, $\sqrt{n}$-convergent estimator of $\sigma$ with asymptotic breakdown point $50\%$.
-\end{theorem}
-
+\begin{proposition}[Gaussian MAD scaling]\label{thm:mad}
+For an independent sample from $\mathcal N(\mu,\sigma^2)$ with $\sigma>0$, the sample MAD multiplied by $1/\Phi^{-1}(3/4)\approx1.482602$ converges to $\sigma$.
+\end{proposition}
 \begin{proof}
-For $M=\abs{u-\mu}$, $\Prob(M\le m)=2\Phi(m/\sigma)-1$. Setting this to $1/2$ gives $\Phi(\MAD_p/\sigma)=3/4$, hence $\sigma = \MAD_p/\Phi^{-1}(3/4)=c\,\MAD_p$. The sample median inherits the $50\%$ breakdown point.
+For $m\ge0$, $\Prob(\abs{u-\mu}\le m)=2\Phi(m/\sigma)-1$. The population median of the absolute deviation is therefore $\sigma\Phi^{-1}(3/4)$. The sample medians of $u$ and $\abs{u-\mu}$ converge to their population medians by quantile consistency. Replacing $\mu$ by the sample median shifts each deviation, and hence its median, by at most the location error.
 \end{proof}
+Equation~\eqref{eq:madcal} takes a maximum with ordinary deviation and a floor. On unbounded data even one arbitrarily large observation can inflate the ordinary deviation. On bounded AU inputs the scale is bounded but still sensitive to outliers. The floor also matters for very low variance.
 
 \begin{theorem}[$1$-Lipschitz boundedness of $\tanh$ saturation]\label{thm:tanh}
-The map $g(x)=6\tanh(x/6)$ is odd, strictly increasing, maps $\R$ onto $(-6,6)$, and satisfies $\abs{g'(x)}=\sech^2(x/6)\le 1$ ($1$-Lipschitz). On $\abs{x}\le 2$, $\abs{g(x)-x}\le 0.65$.
+The map $g(x)=6\tanh(x/6)$ is odd, strictly increasing, maps $\R$ onto $(-6,6)$, and satisfies $\abs{g'(x)}=\sech^2(x/6)\le 1$ ($1$-Lipschitz). On $\abs{x}\le 2$, $\abs{g(x)-x}\le 0.071$.
 \end{theorem}
 
 \begin{proof}
-$\frac{d}{dx}6\tanh(x/6)=\sech^2(x/6)\in(0,1]$. On $[0,2]$, $\varphi(x)=x(1-\tanh(x/6))$ has $\varphi'(x)=1-\tanh(x/6)-\frac{x}{6}\sech^2(x/6)>0$, attaining its maximum at $\varphi(2)=2(1-\tanh(1/3))\approx 0.643\le 0.65$.
+The derivative $g'(x)=\sech^2(x/6)$ is positive and at most one. The limits at infinity are $\pm6$. On $[0,2]$, $(x-g(x))'=\tanh^2(x/6)\ge0$, so the maximum absolute deviation is $2-6\tanh(1/3)\approx0.070924$. Oddness covers the negative half.
 \end{proof}
 
-For persistent subject recognition, $L_2$-normalized DeepFace embeddings $\mathbf{e}\in\mathbb{S}^{511}$ match by cosine distance $d_{\cos}(\mathbf{e}_a,\mathbf{e}_b)=1-\ip{\mathbf{e}_a}{\mathbf{e}_b}\le 0.55$ and update via renormalized EMA:
+For persistent subject recognition, $L_2$-normalized DeepFace embeddings $\mathbf{e}\in\mathbb{S}^{d-1}$ of a common model and dimension $d$ match by cosine distance $d_{\cos}(\mathbf{e}_a,\mathbf{e}_b)=1-\ip{\mathbf{e}_a}{\mathbf{e}_b}\le 0.55$ and update via renormalized EMA:
 \begin{equation}\label{eq:cosine}
 \mathbf{e}' = \frac{(1-\eta)\mathbf{e} + \eta\mathbf{x}}{\norm{(1-\eta)\mathbf{e} + \eta\mathbf{x}}_2}, \qquad \eta = 0.25.
 \end{equation}
@@ -603,8 +653,8 @@ Squaring both sides of \eqref{eq:contraction} and subtracting gives
 since $c\in[0,1]$ and $\eta\in[0,1]$. Equality holds iff $\eta=0$ or $c=1$.
 \end{proof}
 
-\subsection{Trimodal Affect Fusion and Calibrated 6-Class Softmax}\label{sec:fusion}
-Over a $3.0\text{ s}$ AU window ($z_j^{\text{peak}}, z_j^{\text{mean}}$) and $3.0\text{ s}$ vocal hold:
+\subsection{Trimodal affect fusion and six-class scores}\label{sec:fusion}
+Let $z_j^{\rm peak}$ and $z_j^{\rm mean}$ be the maximum and mean of the saturated scores over the last 3 s. Write $[x]_+=\max(x,0)$ and $C(x)=\unit x$. Define
 \begin{equation}\label{eq:aucomp}
 \begin{aligned}
 \text{brow} &= \max(0,\, 0.55 z^{\text{peak}}_{\text{AU4}} + 0.25 z^{\text{peak}}_{\text{AU1}} + 0.20 z^{\text{peak}}_{\text{AU7}}),\\
@@ -613,104 +663,165 @@ Over a $3.0\text{ s}$ AU window ($z_j^{\text{peak}}, z_j^{\text{mean}}$) and $3.
 \text{pos} &= \max(0,\, 0.65 z^{\text{peak}}_{\text{AU12}} + 0.35 z^{\text{peak}}_{\text{AU6}}).
 \end{aligned}
 \end{equation}
-Cardiac SNR trust $\tau_{\text{SNR}}=\unit{(\mathrm{SNR}_{\text{dB}}-0.5)/3.5}$ weights physiological arousal $A_{\text{phys}}=\max(0.25,\tau_{\text{SNR}})\frac{w_{\text{HR}}\unit{\Delta\mathrm{HR}/9}+w_{\text{HRV}}\unit{(1-\mathrm{HRV}_{\text{ratio}})/0.35}}{w_{\text{HR}}+w_{\text{HRV}}}$. Trimodal arousal, suppression mismatch, cognitive load, and sleepiness are:
-\begin{align}
-A_{\text{tri}} &= 0.50\,A_{\text{phys}} + 0.28\,T_{\text{vocal}} + 0.22\,A_{\text{vis}}, \label{eq:atri}\\
-I_{\text{supp}} &= M_{\text{mask}}\cdot\bigl(0.62(0.55\,A_{\text{phys}}+0.45\,T_{\text{vocal}}) + 0.38\,L_{\text{leak}}\bigr), \label{eq:isupp}\\
-C_{\text{load}} &= \unit{0.35\min\!\left(1,\tfrac{z^{\text{mean}}_{\text{AU4}}}{2.5}\right) + 0.20\min\!\left(1,\tfrac{z^{\text{mean}}_{\text{AU7}}}{2.5}\right) + 0.15\,B_{\text{supp}} + 0.15\,A_{\text{phys}} + 0.15\,P_{\text{load}}}, \label{eq:cload}\\
-S_{\text{sleep}} &= \unit{0.42\,\frac{\mathrm{PERCLOS}-0.08}{0.28} + 0.25\,\frac{D_{\text{blink}}-220}{260} + 0.20\,\Ind_{\text{yawn}} + 0.13\max(T_{\text{microsleep}},H_{\text{slow}})}, \label{eq:ssleep}
-\end{align}
-where $L_{\text{leak}}=\unit{0.40\frac{\text{restraint}}{2.5}+0.25\frac{\text{brow}}{2.5}+0.15\min(1,\tilde{A}_{\text{asym}})+0.10\,g_{\text{delta}}+0.10\,T_{\text{vocal}}}$. Every weight tuple in \eqref{eq:aucomp}--\eqref{eq:ssleep} is non-negative and sums to $1$, guaranteeing $A_{\text{tri}},I_{\text{supp}},C_{\text{load}},S_{\text{sleep}}\in[0,1]$ and monotonicity in each component.
+For valid pulse data let $\tau=C((\mathrm{SNR}_{\rm dB}-0.5)/3.5)$. With only a stale held rate set $\tau=0.25$ and with no eligible data set $\tau=0$. Set $w_h=0.65\tau$ for a current heart rate ($0.45\tau$ if stale) and $w_v=0.35\tau$ for a valid RMSSD with baseline above 1 ms. Missing terms receive weight zero and are omitted. For $W=w_h+w_v>0$,
+\[
+ P=A_{\rm phys}=\max(0.25,\tau)
+ \frac{w_h C(\Delta\mathrm{HR}/9)+w_v C((1-\mathrm{RMSSD}/\mathrm{RMSSD}_0)/0.35)}{W}.
+\]
+Take $P=0$ for $W=0$. Suspected spoofing excludes pulse input. The live monitor can reuse valid long-window variability metrics between updates while refreshing pulse more frequently.
 
-Six affect scores $L_c$ map to calibrated posteriors via max-shifted temperature-scaled softmax ($\gamma=2.2$):
+Let $V$ denote visual arousal. For $m$ active micro AUs, define $J=[0.55z_5^{\rm peak}+0.45z_2^{\rm peak}]_+$, using numerical subscripts for AU numbers. Then
+\[
+ V=C\big((0.35\,\text{brow}+0.25\,\text{restraint}+0.20J)/3+0.20\min(1,m/3)\big).
+\]
+Let $U$ be vocal tension. With self-speech within 3 s, average the base tension, pause load $P_\ell=C((P_{\rm pause}-0.35)/0.45)$ and available baseline-relative terms. For pitch shift $s$ in semitones and jitter ratio $j$, those terms are
+\[
+ C(\abs s/2.25),\quad C((j-1)/1.2),\quad C(-\Delta\mathrm{HNR}/5),\quad C((\bar z_{\rm MFCC}-0.8)/2.2),\quad C(\Delta T_{\rm tilt}/7).
+\]
+Here $\bar z_{\rm MFCC}$ is mean absolute standardized deviation with scale floor 1.5. Without recent speech, $U=P_\ell=0$.
+
+For expressiveness $E$ equal to the maximum of cheek puff and the mean of AUs 6, 9, 12, 15 and 26, put $M=\clip(1-2.5(E-0.18),0.25,1)$. Let $a$ be the recent peak positive asymmetry increase divided by $\max(2.5\sigma_{\rm asym},0.05)$ and $g$ the clipped gaze increase. The leak score is
+\[
+ L=C(0.40\,\text{restraint}/2.5+0.25\,\text{brow}/2.5+0.15\min(1,a)+0.10g+0.10U).
+\]
+With $H$ denoting $W>0$ and $S$ denoting recent self-speech, the branch rules are
+\begin{align}
+ A&=\begin{cases}
+ 0.50P+0.28U+0.22V & H,S,\\
+ 0.68P+0.32V & H,\neg S,\\
+ 0.60U+0.40V & \neg H,S,\\
+ V & \neg H,\neg S,
+ \end{cases}\label{eq:atri}\\
+ I&=\begin{cases}
+ M(0.62(0.55P+0.45U)+0.38L)&H,S,\\
+ M(0.62P+0.38L)&H,\neg S,\\
+ M(0.62U+0.38L)&\neg H,S,\\
+ 0.65ML&\neg H,\neg S.
+ \end{cases}\label{eq:isupp}
+\end{align}
+Cap $I$ at $0.45$ when $H,\neg S$, $\tau<0.45$ and $L<0.25$. For clipped relative blink-rate decrease $B$ (zero when unavailable) and $b_j=\min(1,z_j^{\rm mean}/2.5)$, cognitive load is
+\begin{equation}\label{eq:cload}
+ F=C(0.35 b_4+0.20 b_7+0.15 B+0.15P+0.15P_\ell).
+\end{equation}
+Let $D$ be mean blink duration in ms, $t_c$ the current blink duration in seconds, and $Y$ the yawn indicator. Put $R=C((-\Delta\mathrm{HR}-3)/8)$ when a rate change is available and $\tau\ge0.45$, else zero. The sleepiness score starts at
+\begin{equation}\label{eq:ssleep}
+ D_0=0.42 C\left(\frac{\mathrm{PERCLOS}-0.08}{0.28}\right)+0.25 C\left(\frac{D-220}{260}\right)
+ +0.20Y+0.13\max\{C((t_c-0.35)/0.65),R\}.
+\end{equation}
+Set $D_s=\max(D_0,0.78\Ind_{\{t_c\ge0.80\}},0.45Y)$. These scores are bounded by construction. Branch changes and masking preclude a general monotonicity claim about raw inputs.
+
+Let $v$ be the valence tendency. Start with $(\text{pos}-0.45\,\text{brow}-0.35\,\text{neg\_leak}-0.20\,\text{restraint})/3$, subtract $0.25$ if $z_{12}^{\rm peak}-[z_6^{\rm peak}]_+>1.8$ and $\max(P,U)>0.55$, then clip to $[-1,1]$. For neutral, subtle positive, focus, suppressed stress, tension and drowsiness respectively, the six scores are
+\[
+\begin{aligned}
+ L_1&=[1.6-1.5A-1.4I-1.2D_s]_+, & L_2&=0.8[v]_++0.55\min(1,\text{pos}/2.2),\\
+ L_3&=[1.5F-0.5D_s]_+, & L_4&=[1.8I+0.4A-0.3]_+,\\
+ L_5&=[1.4A+0.9[-v]_+-0.8I]_+, & L_6&=2D_s.
+\end{aligned}
+\]
+Normalize with default inverse temperature $\gamma=2.2$. The live rule-based label is chosen separately. A fixed scale alone establishes no empirical calibration.
+
 \begin{equation}\label{eq:softmax}
 p_c = \frac{\exp\bigl(\gamma(L_c - \max_j L_j)\bigr)}{\sum_{j=1}^6 \exp\bigl(\gamma(L_j - \max_j L_j)\bigr)}.
 \end{equation}
 
-\begin{theorem}[Gibbs optimality and entropy calibration]\label{thm:temperature}
+\begin{theorem}[Gibbs optimality and entropy bounds]\label{thm:temperature}
 For $\gamma>0$: (i) \eqref{eq:softmax} preserves the ordering and argmax of $\mathbf{L}$ and is shift-invariant ($\mathbf{L}\mapsto\mathbf{L}+a\mathbf{1}$); (ii) $\mathbf{p}$ is the unique minimizer of the free-energy functional
 \begin{equation}\label{eq:gibbs}
 \mathbf{p}^\star = \argmin_{\mathbf{p}\in\Delta^5}\Bigl\{-\gamma\ip{\mathbf{L}}{\mathbf{p}} + \sum_{c=1}^6 p_c\ln p_c\Bigr\};
 \end{equation}
-and (iii) the normalized predictive entropy $H(\mathbf{p})/\ln 6 \in [0,1]$ provides a scale-free epistemic uncertainty readout.
+and (iii) the normalized predictive entropy $H(\mathbf{p})/\ln 6 \in [0,1]$ measures dispersion without isolating epistemic uncertainty.
 \end{theorem}
 
 \begin{proof}
 Shift-invariance and order preservation follow from strict monotonicity of $x\mapsto e^{\gamma x}$. The objective in \eqref{eq:gibbs} has Hessian $\diag(1/p_c)\succ 0$ on the relative interior of $\Delta^5$; setting the Lagrangian derivative $-\gamma L_c + \ln p_c + 1 + \lambda = 0$ yields $p_c\propto e^{\gamma L_c}$. Finally, $0\le H(\mathbf{p})\le\ln 6$ on $\Delta^5$.
 \end{proof}
 
-\subsection{DeepFace Demography, MiniFASNet Anti-Spoofing, and Path 2 Neural Networks}
-Expected age $\hat{y}_{\text{age}}=\sum_{k=0}^{100} k\,p_{\text{age},k}\in[0,100]$ is smoothed by a 7-frame median. Multi-scale presentation-attack detection averages 3-class softmaxes from $\mathrm{MiniFASNetV2}$ ($2.7\times$ crop) and $\mathrm{MiniFASNetV1SE}$ ($4.0\times$ crop), $\mathbf{p}_{\text{spoof}}=\frac{1}{2}(\operatorname{softmax}(f_{2.7\times})+\operatorname{softmax}(f_{4.0\times}))\in\Delta^2$, escalating a spoof warning iff $\argmax(\mathbf{p}_{\text{spoof}})\neq 1$ and $\max(\mathbf{p}_{\text{spoof}})\ge 0.75$.
+\subsection{Optional face models and multimodal training}
+With an optional age distribution over $0,\ldots,100$, its expectation $\sum_{k=0}^{100} k p_k$ lies in $[0,100]$. The wrapper takes the median of the latest up to seven returned age estimates. A two-crop MiniFASNet model may average three-class probability vectors, which preserves the simplex. Model internals depend on the installed backend. The local warning rule uses a returned negative authenticity flag and a score of at least $0.75$. Other signal-quality checks can also flag suspected spoofing.
 
-Self-supervised pretraining on unlabeled AU sequences $X\in\R^{B\times 64\times 20}$ combines masked reconstruction over a random mask $M^{(1)}$ and symmetric InfoNCE ($\tau=0.2$) on $L_2$-normalized projections $\mathbf{z}_i^{(1)},\mathbf{z}_i^{(2)}\in\mathbb{S}^{E'-1}$:
+Self-supervised pretraining on unlabeled visual sequences $X\in\R^{B\times 64\times 20}$ combines masked reconstruction over a random mask $M^{(1)}$ and symmetric InfoNCE ($\tau=0.2$) on $L_2$-normalized projections $\mathbf{z}_i^{(1)},\mathbf{z}_i^{(2)}\in\mathbb{S}^{E'-1}$:
+The two augmented views use Bernoulli mask probabilities $0.22$ and $0.15$. Let $M$ contain the first view's masked positions, or all positions if the mask is empty. With feature dimension $D=20$ and $s_{ij}=\ip{\mathbf z_i^{(1)}}{\mathbf z_j^{(2)}}/\tau$, the losses are
 \begin{align}
-\mathcal{L}_{\text{recon}} &= \frac{1}{\abs{M^{(1)}}}\sum_{(b,t)\in M^{(1)}}\norm{\hat{X}_{b,t}-X_{b,t}}_2^2, \label{eq:recon}\\
-\mathcal{L}_{\text{InfoNCE}} &= -\frac{1}{2B}\sum_{i=1}^B\left[\log\frac{\exp(\ip{\mathbf{z}_i^{(1)}}{\mathbf{z}_i^{(2)}}/\tau)}{\sum_{j=1}^B\exp(\ip{\mathbf{z}_i^{(1)}}{\mathbf{z}_j^{(2)}}/\tau)} + \log\frac{\exp(\ip{\mathbf{z}_i^{(2)}}{\mathbf{z}_i^{(1)}}/\tau)}{\sum_{j=1}^B\exp(\ip{\mathbf{z}_i^{(2)}}{\mathbf{z}_j^{(1)}}/\tau)}\right], \label{eq:infonce}\\
+\mathcal L_{\rm recon}&=\frac{1}{D\abs M}\sum_{(b,t)\in M}\norm{\hat X_{b,t}-X_{b,t}}_2^2,\label{eq:recon}\\
+\mathcal L_{\rm InfoNCE}&=-\frac1{2B}\sum_{i=1}^B\left[\log\frac{e^{s_{ii}}}{\sum_j e^{s_{ij}}}+\log\frac{e^{s_{ii}}}{\sum_j e^{s_{ji}}}\right],\label{eq:infonce}\\
 \mathcal{L}_{\text{SSL}} &= \mathcal{L}_{\text{recon}} + 0.25\,\mathcal{L}_{\text{InfoNCE}}. \label{eq:ssl}
 \end{align}
 
-\begin{theorem}[InfoNCE bounds and unbiasedness of masked reconstruction]\label{thm:infonce}
+\begin{theorem}[InfoNCE bounds]\label{thm:infonce}
 For unit-norm embeddings,
 \begin{equation}\label{eq:infoncebounds}
 \log\bigl(1+(B-1)e^{-2/\tau}\bigr) \;\le\; \mathcal{L}_{\text{InfoNCE}} \;\le\; \log B + \frac{2}{\tau},
 \end{equation}
-and the similarity gradient is bounded by $2/\tau$. Furthermore, if $M^{(1)}$ is a uniformly random subset of size $m>0$, $\E[\mathcal{L}_{\text{recon}}]=\frac{1}{BT}\sum_{b,t}\norm{\hat{X}_{b,t}-X_{b,t}}_2^2$ is unbiased for the full reconstruction risk.
+and the $\ell_1$ norm of the gradient with respect to the matrix of unscaled dot products is bounded by $2/\tau$.
 \end{theorem}
 
 \begin{proof}
-Since $\ip{\mathbf{z}_i^{(1)}}{\mathbf{z}_j^{(2)}}\in[-1,1]$, the ratio inside the log lies between $e^{-1/\tau}/(B e^{1/\tau})$ and $e^{1/\tau}/(e^{1/\tau}+(B-1)e^{-1/\tau})$, yielding \eqref{eq:infoncebounds}. Unbiasedness follows from $\Prob((b,t)\in M^{(1)})=m/(BT)$ and linearity of expectation.
+Each logit lies in $[-1/\tau,1/\tau]$. Divide each denominator by its positive-pair term to bound it between $1+(B-1)e^{-2/\tau}$ and $Be^{2/\tau}$. Each row or column loss has gradient $(p-\mathbf e_i)/\tau$ on its entries, whose $\ell_1$ norm is at most $2/\tau$. Averaging preserves the bound.
 \end{proof}
-
-In the multimodal network, visual tokens $T_{\text{vis}}$ attend over concatenated physiological and acoustic GRU tokens $C=[T_{\text{phys}};T_{\text{aud}}]\in\R^{B\times 64\times E}$ via 4-head cross-attention:
+For losses fixed independently of a uniform size-$m$ mask, each position has inclusion probability $m/(BT)$, so the selected mean is unbiased for the full mean. Here the predictions depend on the mask. For example, a predictor that copies its masked input on all-ones data has masked MSE 1 and full MSE $m/(BT)$. Equation~\eqref{eq:recon} targets the masked task.
+In the multimodal network, visual tokens $T_{\text{vis}}$ attend over concatenated physiological and acoustic GRU tokens $C=[T_{\text{phys}};T_{\text{aud}}]\in\R^{B\times 64\times E}$ by default (32 tokens per stream). With audio omitted the context contains only the physiology stream. For each of four heads with width $d_k=E/4$, suppressing batch indices and projection biases,
 \begin{equation}\label{eq:attn}
 \operatorname{Attn}(Q_{\text{vis}},K_C,V_C) = \operatorname{softmax}\!\left(\frac{T_{\text{vis}}W_Q(CW_K)^\top}{\sqrt{d_k}}\right)CW_V,
 \end{equation}
-followed by $\mathbf{h}_{\text{fused}}=\operatorname{LayerNorm}([\overline{T}_{\text{vis}};\overline{\operatorname{Attn}}])$ and an MLP trained with Huber ($\mathrm{SmoothL}_1$) and Cross-Entropy loss:
+Concatenate and project the heads to obtain the multi-head output $\operatorname{MHA}$. Pool with $\mathbf{h}_{\text{fused}}=\operatorname{LayerNorm}([\overline{T}_{\text{vis}};\overline{\operatorname{MHA}}])$ and pass the result to an MLP. The default training head has five classes, separate from the six live scores. Its loss includes classification only when a label is supplied.
 \begin{equation}\label{eq:fusionloss}
-\mathcal{L}_{\text{fusion}} = \mathrm{SmoothL}_1(\hat{a},a) + \mathrm{SmoothL}_1(\hat{v},v) + \mathrm{SmoothL}_1(\hat{s},s) + 0.5\,\mathrm{CE}(\hat{\mathbf{y}},y).
+\mathcal{L}_{\text{fusion}} = \mathrm{SmoothL}_1(\hat{a},a) + \mathrm{SmoothL}_1(\hat{v},v) + \mathrm{SmoothL}_1(\hat{s},s) + 0.5\,\Ind_{\{\text{label present}\}}\mathrm{CE}(\hat{\mathbf{y}},y).
 \end{equation}
-Because each row of the attention matrix lies in $\Delta^{63}$, $\norm{\operatorname{Attn}_{i\cdot}}_\infty\le\max_j\norm{(CW_V)_{j\cdot}}_\infty$, and $\mathrm{SmoothL}_1$ has $1$-Lipschitz gradient $\min(\abs{x},1)$, preventing outlier targets from dominating the cross-entropy gradient.
+Before dropout, each row of the attention weights is a probability vector. A single head's weighted value is bounded in infinity norm by the largest projected value norm. Dropout and output projection change this bound. The derivative of unit-scale Smooth $L_1$ in a residual $x$ is $\clip(x,-1,1)$, which is 1-Lipschitz. This bounds the scalar derivative. Parameter gradients also depend on network Jacobians. The training loop clips their combined norm to 2.
 
 % ============================================================================
-\section{Adaptive Filtering, State-Space Tracking, and Uncertainty Quantification}\label{sec:features}
+\section{Adaptive filtering, tracking and uncertainty}\label{sec:features}
 
 \subsection{Composite Signal Quality Index (SQI)}
 For a band-limited pulse candidate with spectrum $P(f)$, let $s_1,\dots,s_m\in[0,1]$ be normalized quality metrics derived from skewness $\beta_1$, excess kurtosis $\beta_2$, normalized spectral entropy $H_{\text{spec}}=-\frac{1}{\ln K}\sum_k \tilde{P}_k\ln\tilde{P}_k$, template correlation $\rho_{\text{tpl}}$, in-band power ratio $\rho_{\text{band}}$, and perfusion similarity index $\mathrm{PSI}$. The composite SQI is the weighted geometric mean ($\sum_i w_i=1$, $w_i\ge 0$):
 \begin{equation}\label{eq:sqi}
 \mathrm{SQI} = \prod_{i=1}^m s_i^{w_i}.
 \end{equation}
-
+In the order above the default weights are $(0.12,0.13,0.20,0.20,0.20,0.15)$. For nondegenerate data, let $D(x)=\clip(x,10^{-4},1)$, $p_k=P_k/\sum P_j$ and $r_b$ the fraction of supplied spectral power in the peak and harmonic mask. Then
+\[
+\begin{aligned}
+ s_1 &= \exp(-[\abs{\beta_1}-0.8]_+^2/2), & s_2 &=1/(1+[\beta_2]_+/3),\\
+ s_3 &=D(1-H_{\rm spec}), & s_4 &=D((1+\rho_{\rm tpl})/2),\\
+ s_5 &=D(r_b), & s_6 &=D((1+\rho_{\rm ROI})/2).
+\end{aligned}
+\]
+The entropy sum omits $p_k\le10^{-15}$. For insufficient or flat input the SQI is zero. Unavailable peak power gives $s_5=0$. A floor on other components can keep a poor score positive.
 \begin{theorem}[Conservatism of geometric SQI]\label{thm:sqi}
-$\mathrm{SQI}\in[0,1]$ and $\mathrm{SQI}\le\sum_{i=1}^m w_i s_i$ (weighted AM--GM), with equality iff all $s_i$ coincide. Any single failing index ($s_i=0, w_i>0$) drives $\mathrm{SQI}=0$.
+$\mathrm{SQI}\in[0,1]$ and $\mathrm{SQI}\le\sum_{i=1}^m w_i s_i$ (weighted AM--GM), with equality iff all positively weighted $s_i$ coincide. Any single failing index ($s_i=0, w_i>0$) drives $\mathrm{SQI}=0$.
 \end{theorem}
 
 \begin{proof}
-Concavity of $\ln$ and Jensen's inequality give $\ln\prod_i s_i^{w_i}=\sum_i w_i\ln s_i\le\ln\sum_i w_i s_i$.
+Omit zero-weight terms. A zero among the remaining scores makes the product zero, with equality only if all remaining scores vanish. For positive terms, strict concavity of $\ln$ and Jensen's inequality give $\ln\prod_i s_i^{w_i}=\sum_i w_i\ln s_i\le\ln\sum_i w_i s_i$.
 \end{proof}
 
 \subsection{Normalized LMS Flicker Canceller}
-To suppress narrowband ambient screen flicker before bandpass filtering, an adaptive canceller uses background reference $\mathbf{x}_n$ (corner ROI plus quadrature reference $(\sin 2\pi f_f n/f_s, \cos 2\pi f_f n/f_s)$):
+For moderate detected flicker, the optional canceller operates on each centered RGB channel $p_n$ using centered background channels divided by $\max(1,\sigma_c)$ and optional sine and cosine references at the estimated flicker frequency. The mean is restored afterward. Starting with zero weights,
 \begin{equation}\label{eq:lms}
 y_n = p_n - \mathbf{w}_n^\top\mathbf{x}_n, \qquad \mathbf{w}_{n+1} = \mathbf{w}_n + \frac{\mu_0}{\norm{\mathbf{x}_n}_2^2+\epsilon}\,y_n\mathbf{x}_n.
 \end{equation}
 
-\begin{theorem}[Mean convergence of LMS/NLMS]\label{thm:lms}
-Let $\mathbf{R}=\E[\mathbf{x}\mathbf{x}^\top]\succ 0$ with eigenvalues $\lambda_{\max}\ge\dots\ge\lambda_{\min}>0$, and suppose the pulse $p$ is uncorrelated with $\mathbf{x}$. For fixed step $\mu$, $\E[\mathbf{w}_n]$ converges geometrically to the Wiener solution $\mathbf{w}^\star=\mathbf{R}^{-1}\mathbf{r}_{xp}$ iff $0<\mu<2/\lambda_{\max}$. Under normalized step \eqref{eq:lms}, the stability condition relaxes to $\mu_0\in(0,2)$, independent of interference power.
+\begin{theorem}[Conditional mean convergence of LMS and NLMS]\label{thm:lms}
+Assume stationary second moments, $\mathbf R=\E[xx^\top]\succ0$, and independence of each current input pair $(x,p)$ from the previous weight vector. For fixed-step LMS the mean tends to $\mathbf R^{-1}\E[xp]$ geometrically from every initialization iff $0<\mu<2/\lambda_{\max}(\mathbf R)$. For \eqref{eq:lms}, define
+\[
+ A=\E\left[\frac{xx^\top}{\norm x_2^2+\epsilon}\right],\qquad
+ b=\E\left[\frac{xp}{\norm x_2^2+\epsilon}\right],\qquad\epsilon>0.
+\]
+Then $0<\mu_0<2$ suffices for mean convergence to $A^{-1}b$.
 \end{theorem}
-
 \begin{proof}
-Taking expectations yields $\E[\mathbf{w}_{n+1}]-\mathbf{w}^\star=(\mathbf{I}-\mu\mathbf{R})(\E[\mathbf{w}_n]-\mathbf{w}^\star)$, which converges iff $\abs{1-\mu\lambda_k}<1$ for all $k$, i.e.\ $0<\mu<2/\lambda_{\max}$. Normalizing by $\norm{\mathbf{x}_n}_2^2$ scales the effective eigenvalue to $1$, yielding $\mu_0\in(0,2)$.
+Independence gives the mean-error transition $I-\mu\mathbf R$ or $I-\mu_0A$. Geometric convergence for all starting values requires each eigenvalue to have magnitude below one. For every unit $v$, $0<v^\top A v\le\E[\norm x_2^2/(\norm x_2^2+\epsilon)]<1$. This proves the sufficient normalized bound.
 \end{proof}
+Both targets equal $w_*$ when $\E[p\mid x]=w_*^\top x$. Correlated video references, quadrature inputs and normalization over the same window can violate independence. The result does not guarantee convergence on every camera trace.
 
 \subsection{Scalar Kalman Heart-Rate Tracker with \texorpdfstring{$\chi^2$}{Chi-Squared} Gating}
-For random-walk HR dynamics $h_k=h_{k-1}+w_k$ ($w_k\sim(0,q^2)$) and spectral measurements $z_k=h_k+v_k$ ($v_k\sim(0,r^2)$):
+Assume initialization at the prior mean with known prior variance, mutually uncorrelated white noises independent of the initial state, and constants $q,r>0$. For random-walk HR dynamics $h_k=h_{k-1}+w_k$ ($w_k\sim(0,q^2)$) and spectral measurements $z_k=h_k+v_k$ ($v_k\sim(0,r^2)$):
 \begin{align}
 \text{Predict:}\quad & \hat{h}_k^- = \hat{h}_{k-1}, \qquad P_k^- = P_{k-1}+q^2, \label{eq:kfpred}\\
 \text{Update:}\quad & K_k = \frac{P_k^-}{P_k^-+r^2}, \qquad \hat{h}_k = \hat{h}_k^- + K_k(z_k - \hat{h}_k^-), \qquad P_k = (1-K_k)P_k^-. \label{eq:kfupd}
 \end{align}
 
 \begin{theorem}[Minimum-variance optimality and Riccati steady state]\label{thm:kalman}
-The recursion \eqref{eq:kfpred}--\eqref{eq:kfupd} is the unique minimum-variance linear estimator of $h_k$. Its error variance obeys the contraction $P_k = (P_{k-1}+q^2)r^2/(P_{k-1}+q^2+r^2)$, converging monotonically to the unique positive fixed point
+The recursion \eqref{eq:kfpred}--\eqref{eq:kfupd} gives the linear minimum mean-square error estimate of $h_k$. Its error variance obeys the contraction $P_k = (P_{k-1}+q^2)r^2/(P_{k-1}+q^2+r^2)$, converging monotonically to the unique positive fixed point
 \begin{equation}\label{eq:kfsteady}
 K^\star = \frac{\sqrt{q^4+4q^2r^2}-q^2}{2r^2}\in(0,1), \qquad P^\star = \frac{q^2}{2}\Bigl(\sqrt{1+4r^2/q^2}-1\Bigr) \le qr.
 \end{equation}
@@ -721,32 +832,32 @@ By the orthogonality principle, requiring $(h_k-\hat{h}_k)\perp z_{1:k}$ yields 
 \end{proof}
 
 \begin{proposition}[Exact false-reject rate of $\chi^2$ innovation gating]\label{prop:chisq}
-Rejecting measurement $z_k$ whenever $(z_k-\hat{h}_k^-)^2/(P_k^-+r^2) > \chi^2_{1,1-\alpha}$ (skipping \eqref{eq:kfupd}) yields an exact false-reject probability of $\alpha$ under the Gaussian model.
+Rejecting measurement $z_k$ whenever $(z_k-\hat{h}_k^-)^2/(P_k^-+r^2) > \chi^2_{1,1-\alpha}$ (skipping \eqref{eq:kfupd}) yields an exact false-reject probability of $\alpha$ for a correctly specified conditional Gaussian innovation with the stated variance.
 \end{proposition}
 
 \begin{proof}
 Under the null, the innovation $\nu_k=z_k-\hat{h}_k^-\sim\mathcal{N}(0,P_k^-+r^2)$, so $\nu_k^2/(P_k^-+r^2)\sim\chi^2_1$.
 \end{proof}
-
+The live tracker instead uses $q^2\max(0.05,\Delta t)$, SNR-dependent measurement variance, clipped BPM, bounded variance on rejection and a reset rule for consistent rejected readings. These adjustments and overlapping windows mean that the steady-state and false-reject formulas are benchmarks, not guarantees for the live stream.
 \subsection{Log-Domain HMM Smoothing, Conformal Sets, and Dwell-Time Bounds}
-Modeling the 6 affect states as a Markov chain with transition matrix $T_{ij}$ and emission probabilities $e_i(t)=p_i(t)$ from \eqref{eq:softmax}, exact posteriors $\gamma_t(i)=\Prob(s_t=i\mid z_{1:t_{\max}})$ are computed in $O(t_{\max}K^2)$ time ($K=6$) via log-domain forward--backward:
+For $K=6$ states take transition matrix $T$ and positive emission weights $e_i(t)$. The log-domain forward and backward recursions cost $O(t_{\max}K^2)$ in total,
 \begin{align}
 \alpha_t(i) &= \ln e_i(t) + \operatorname{logsumexp}_j\bigl[\alpha_{t-1}(j)+\ln T_{ji}\bigr], \label{eq:forward}\\
 \beta_t(i) &= \operatorname{logsumexp}_j\bigl[\ln T_{ij}+\ln e_j(t+1)+\beta_{t+1}(j)\bigr], \label{eq:backward}
 \end{align}
-and the MAP state sequence is obtained via Viterbi recursion $V_t(i)=\ln e_i(t)+\max_j[V_{t-1}(j)+\ln T_{ji}]$.
-
-For distribution-free uncertainty quantification, let $s^{(i)}=1-\hat{p}_{y_i}(\mathbf{L}_i)$ ($i=1,\dots,n$) be non-conformity scores on an exchangeable calibration set, and let $\hat{q}$ be the $\lceil(n+1)(1-\alpha)\rceil/n$ empirical quantile.
+Initialize $\alpha_1(i)=\ln\pi_i+\ln e_i(1)$ and $\beta_{t_{\max}}(i)=0$. Normalize $\alpha_t+\beta_t$ by softmax to obtain smoothed marginals. For the highest-weight path use $V_t(i)=\ln e_i(t)+\max_j[V_{t-1}(j)+\ln T_{ji}]$ with $V_1=\alpha_1$ and backtrack from the best terminal state.
+The live path uses the forward update only, with rounded, floored and renormalized scores as emission weights. A classifier posterior generally differs from a state-conditional likelihood. If the classifier were calibrated under priors $\pi_i^{\rm train}>0$, Bayes' rule would give a likelihood proportional to $p(i\mid z)/\pi_i^{\rm train}$. Interpreting the recursion as a generative posterior also requires a valid observation model.
+For split conformal prediction \cite{conformal}, fix the scoring model independently of calibration. For $n\ge1$ and $0<\alpha<1$, form scores $s_i=1-\hat p_{y_i}(\mathbf L_i)$ in $[0,1]$ and put $k=\lceil(n+1)(1-\alpha)\rceil$. Take $\hat q=s_{(k)}$ (the $k$th smallest score) if $k\le n$, and $\hat q=1$ otherwise.
 
 \begin{theorem}[Distribution-free conformal coverage]\label{thm:conformal}
 If the calibration and test pairs are exchangeable, the prediction set $\hat{C}(\mathbf{L})=\{c:\hat{p}_c(\mathbf{L})\ge 1-\hat{q}\}$ satisfies $\Prob(y\in\hat{C}(\mathbf{L}))\ge 1-\alpha$ for any model and any sample size $n$.
 \end{theorem}
 
 \begin{proof}
-By exchangeability, the rank of the test non-conformity score among $\{s^{(1)},\dots,s^{(n)},s_{\text{test}}\}$ is uniform on $\{1,\dots,n+1\}$, so $\Prob(s_{\text{test}}\le\hat{q})\ge\lceil(n+1)(1-\alpha)\rceil/(n+1)\ge 1-\alpha$.
+With independent random tie breaking, the test rank among all $n+1$ scores is uniform by exchangeability. Every rank at most $k$ passes the inclusive test, so coverage is at least $k/(n+1)\ge1-\alpha$. For $k=n+1$ every label passes.
 \end{proof}
-
-Finally, enforcing a dwell time of $d$ consecutive updates before switching the reported label guarantees at most $\lfloor M/d\rfloor$ label transitions in $M$ updates, eliminating UI chatter regardless of input noise.
+This is marginal coverage. Overlapping windows from one session need not be exchangeable. A fitted calibration set and identical score processing at test time are required. The default unfitted path reports no conformal result.
+After initialization with no pending candidate, a dwell gate requiring $d$ consecutive votes consumes at least $d$ distinct updates per switch. In $M$ updates it permits at most $\lfloor M/d\rfloor$ ordinary switches. Immediate overrides such as a hidden face are excluded from this bound.
 
 % ============================================================================
 \section{Optimization, Streaming Complexity, and Numerical Stability}\label{sec:optim}
@@ -757,14 +868,14 @@ On held-out pairs $\{(\mathbf{L}_i,y_i)\}_{i=1}^n$, the negative log-likelihood
 \begin{equation}\label{eq:nll}
 \mathcal{N}(\gamma) = -\frac{1}{n}\sum_{i=1}^n\Bigl[\gamma L_{i,y_i} - \operatorname{logsumexp}(\gamma\mathbf{L}_i)\Bigr]
 \end{equation}
-is convex on $(0,\infty)$ with $\mathcal{N}''(\gamma)=\frac{1}{n}\sum_{i=1}^n\Var_{p_i(\gamma)}[L]\ge 0$. Unless every $\mathbf{L}_i$ is constant on its support, $\mathcal{N}(\gamma)$ is strictly convex with a unique global minimizer solvable via 1D Newton's method. Moreover, post-multiplying $\mathbf{L}$ by $g>0$ is unidentifiable from $\gamma$ since only $g\gamma$ enters \eqref{eq:softmax}; fixing $g=1$ restores identifiability.
+is convex on $(0,\infty)$ with $\mathcal N''(\gamma)=n^{-1}\sum_i\Var_{p_i(\gamma)}[L_i]\ge0$. If at least one row is nonconstant, it is strictly convex and has at most one finite minimizer. Joint logit scale $g>0$ and inverse temperature enter only through $g\gamma$.
 \end{theorem}
 
 \begin{proof}
-Differentiating $\operatorname{logsumexp}(\gamma\mathbf{L}_i)$ twice yields $\Var_{p_i(\gamma)}[L]\ge 0$. Strict convexity guarantees uniqueness of the minimizer.
+The derivative is the average of $\E_{p_i(\gamma)}[L_i]-L_{i,y_i}$. Differentiating once more gives the stated variance. For finite logits each class has positive mass, so a nonconstant row gives positive curvature. An interior solution exists in the strictly convex case precisely when $\mathcal N'(0)<0$ and $\lim_{\gamma\to\infty}\mathcal N'(\gamma)>0$, by continuity and strict increase.
 \end{proof}
-
-When learning fusion weights $\mathbf{w}\in\R^K$ from labeled data with modality covariance $\Sigma\succ 0$ and target covariance $\mathbf{c}$, preserving monotonicity and boundedness requires the simplex quadratic program:
+For one correctly classified row $(1,0)$ with target first, the loss $\ln(1+e^{-\gamma})$ decreases to zero without attaining it. For the other target the infimum is at $\gamma\downarrow0$. A numerical Newton stopping point need not be an interior optimum. A prescribed compact interval with positive endpoints guarantees existence.
+When learning fusion weights $\mathbf{w}\in\R^K$ from labeled data with modality covariance $\Sigma\succ 0$ and target covariance $\mathbf{c}$, one way to preserve monotonicity and the unit interval for bounded component scores is the simplex quadratic program:
 \begin{equation}\label{eq:qp}
 \min_{\mathbf{w}\in\R^K}\;\frac{1}{2}\mathbf{w}^\top\Sigma\mathbf{w} - \mathbf{c}^\top\mathbf{w} \qquad\text{s.t.}\qquad \mathbf{1}^\top\mathbf{w}=1,\quad \mathbf{w}\ge 0.
 \end{equation}
@@ -778,60 +889,79 @@ Strict convexity of $\frac{1}{2}\mathbf{w}^\top\Sigma\mathbf{w}-\mathbf{c}^\top\
 \end{proof}
 
 \subsection{Streaming Complexity and Algorithmic Optimizations}
-Let $P=\abs{\Omega}$ be the ROI pixel count, $N=f_s T_w$ the window length, $L$ the projection window length, $S$ the overlap-add stride, $M=64$ the token count, and $E$ the embedding width.
+Let $P$ count pixels in the cropped ROI patch, $N$ samples in a signal window, $L$ projection length, $S$ stride, $F$ transform length, $M$ queries, $J$ context tokens, $E$ embedding width and $B$ batch size. Work is per invocation. In particular, a pulse window and a longer variability window can be processed at different rates.
 
 \begin{table}[htbp]\centering\small
-\caption{Per-frame computational cost of each pipeline stage.}
-\label{tab:complexity}
-\begin{tabular}{@{}p{0.22\textwidth}p{0.25\textwidth}p{0.20\textwidth}p{0.25\textwidth}@{}}
+\caption{Dominant work for selected operations.}\label{tab:complexity}
+\begin{tabular}{@{}p{0.25\textwidth}p{0.28\textwidth}p{0.39\textwidth}@{}}
 \toprule
-Stage & Operation & Naive & Optimized \\
+Stage & Work & Scope \\
 \midrule
-Skin mask \& ROI mean & $\mathrm{YC_rC_b}$ mask + gather & $O(3P)$ two-pass & $O(P)$ single-pass vectorised \\
-Quality $Q_r$ & channel mean/std & two passes $O(3P)$ & $O(3P)$ Welford recurrence \\
-Projection & POS/CHROM windows & $O(NL)$ & $O(NL/S)$ with $S=L/2$ \\
-Bandpass & 6th-order IIR & $O(N^2)$ & $O(N)$ 3-biquad cascade \\
-$F_0$ autocorrelation & $R$ lags & $O(NR)$ & $O(N_{\mathrm{FFT}}\log N_{\mathrm{FFT}})$ FFT \\
-PERCLOS / median-7 & sliding aggregates & $O(n)$ per frame & $O(1)$ ring buffer \\
-DeepFace embedding & CNN forward pass & every frame & $O(1/k)$ Lipschitz cache \\
-Cross-attention & 4-head fusion & $O(BM^2E)$ & $O(BMLE)$ cached $K,V$ \\
+Skin mask and RGB & $O(P)$ & Full mask and gather before subsampling \\
+Window projections & $O(NL/S+L)$ & Includes final tail window \\
+Fixed-order IIR & $O(N)$ & Both direct form and biquads \\
+Pulse spectrum & $O(F\log F)$ & Includes zero padding \\
+Pitch correlations & $O(F\log F)$ & Signal and Hann transforms \\
+PERCLOS & Amortized $O(1)$ & Per observed frame \\
+Embedding & $O(C/k)$ & CNN cost $C$ every $k$ frames on average, excluding cache checks \\
+Attention mixing & $O(BMJE)$ & Includes score and value products \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{lemma}[Welford's recurrence, overlap-add stride, and FFT autocorrelation crossover]\label{lem:stream}
-(i) Welford's update $\mu_n=\mu_{n-1}+(x_n-\mu_{n-1})/n$, $M2_n=M2_{n-1}+(x_n-\mu_{n-1})(x_n-\mu_n)$ computes exact variance in $O(1)$ time with relative floating-point error $O(nu)$, avoiding the catastrophic cancellation $O(u(\mu/\sigma)^2)$ of $\sum x_i^2 - n\mu_n^2$.
-(ii) Stride-$S$ overlap-add costs $O(NL/S)$ and covers each sample by $\lfloor L/S\rfloor$ or $\lfloor L/S\rfloor+1$ windows; $S=L/2$ halves variance at $2N$ cost.
-(iii) FFT autocorrelation outperforms direct $NR$ evaluation whenever $R > 3(N_{\mathrm{FFT}}/N)\log_2 N_{\mathrm{FFT}}$; for $40\text{ ms}$ audio frames ($N=640, N_{\mathrm{FFT}}=1024$), the crossover is $R^\star=48 < 174$, making FFT strictly faster.
+\begin{lemma}[Streaming variance]\label{lem:stream}
+For $n\ge1$, initialize $\mu_0=M_{2,0}=0$ and update
+\[
+ \mu_n=\mu_{n-1}+(x_n-\mu_{n-1})/n,\qquad
+ M_{2,n}=M_{2,n-1}+(x_n-\mu_{n-1})(x_n-\mu_n).
+\]
+Then $M_{2,n}=\sum_{i=1}^n(x_i-\mu_n)^2$ in exact arithmetic.
 \end{lemma}
-
 \begin{proof}
-(i) Follows by induction on $n$ and non-negativity of $(x_n-\mu_{n-1})(x_n-\mu_n)$. (ii) There are $\lceil(N-L)/S\rceil$ windows of cost $L$, and $[n-L+1,n]$ contains $\lfloor(L-1)/S\rfloor$ or one more multiples of $S$. (iii) Comparing $NR$ against $3N_{\mathrm{FFT}}\log_2 N_{\mathrm{FFT}}$ (two forward, one inverse FFT) yields the threshold.
+Shifting the previous $n-1$ centered observations adds $(n-1)(\mu_n-\mu_{n-1})^2$ to their sum of squares since the cross term vanishes. Adding $(x_n-\mu_n)^2$ gives the stated increment.
 \end{proof}
+The block implementation uses the equivalent merge correction $n_a n_b(\mu_a-\mu_b)^2/(n_a+n_b)$ and divides the final sum by $n$. Centering avoids subtracting two large raw moments. A uniform relative error bound is unavailable when the variance approaches zero.
 
-\begin{theorem}[Biquad cascade conditioning]\label{thm:sos}
-Implementing the 6th-order Butterworth bandpass ($[0.72,3.00]\text{ Hz}$ at $f_s=30\text{ Hz}$, geometric center $f_0=1.47\text{ Hz}$, $\theta_0=2\pi f_0/f_s=0.308\text{ rad}$) as three second-order sections yields pole radii $r_k\in[0.74,0.93]$ and exact pole sensitivity
+\paragraph{Window coverage.} For $N\ge L$ and $1\le S\le L$ there are $1+\lceil(N-L)/S\rceil$ starts when a final window is anchored at $N-L$ if needed. Endpoints and the last overlap can have different counts. For $N=97,L=48,S=24$ the starts are $0,24,48,49$. For equal-variance estimates with correlation $\rho$, the variance of their mean is $\sigma^2(1+\rho)/2$. Half overlap alone does not imply half variance.
+
+\paragraph{Transform costs.} A direct autocorrelation at $R$ lags costs $O(NR)$. Linear autocorrelation via the FFT uses $F\ge2N-1$ for all lags. The pitch code uses $F=2^{\lceil\log_2(2N)\rceil}=2048$ for $N=640$. Its crossover depends on hardware and libraries. Caching key and value projections can save $O(BJE^2)$ work when context is unchanged. Computing the attention matrix still requires pairwise query--key products.
+
+\begin{proposition}[Biquad pole sensitivity]\label{thm:sos}
+For a monic real biquad $z^2+a_1z+a_2$ with distinct conjugate roots $re^{\pm j\theta}$,
 \begin{equation}\label{eq:polesens}
-\abs{\frac{\partial z}{\partial a_{k1}}} = \frac{1}{2\abs{\sin\theta_0}} \approx 1.65,
+ \abs{\frac{\partial z}{\partial a_1}}=\frac{1}{2\abs{\sin\theta}}.
 \end{equation}
-improving conditioning by roughly $2\times 10^3$ over a direct-form 6th-order polynomial.
-\end{theorem}
-
-\begin{proof}
-Implicit differentiation of $d(z)=1+a_1 z^{-1}+a_2 z^{-2}=0$ at $z=re^{j\theta}$ gives $\abs{d'(z)}=(2/r)\abs{\sin\theta}$ and $\abs{\partial z/\partial a_1}=\abs{-z^{-2}/d'(z)}=1/(2\abs{\sin\theta})\approx 1.65$. In direct form, six clustered poles yield Wilkinson sensitivity $1/\prod_{j\neq k}\abs{z_k-z_j}=O(10^3)$.
-\end{proof}
-
-\begin{proposition}[Hoeffding subsampling and Lipschitz embedding caching]\label{prop:cache}
-(i) A uniform subsample of $n=4000$ valid ROI pixels estimates mean luminance within $t=7.5$ levels at confidence $1-10^{-3}$ by Hoeffding's bound $\Prob(\abs{\bar{Y}_n-\mu_Y}\ge t)\le 2\exp(-2nt^2/255^2)$.
-(ii) Reusing a cached embedding $\phi(X_{t_0})$ while $\norm{X_t-X_{t_0}}_F\le\delta_e$ perturbs cosine distance by at most $2L_\phi\delta_e$, amortizing the CNN forward pass by $1/k$ per frame.
 \end{proposition}
-
 \begin{proof}
-(i) Direct substitution into Hoeffding's inequality for range $255$. (ii) By Assumption~\ref{ass:lipschitz}, $\norm{\phi(X_t)-\phi(X_{t_0})}_2\le L_\phi\delta_e$; applying the triangle inequality to the inner product of unit vectors gives the $2L_\phi\delta_e$ bound.
+Implicit differentiation gives $-z/(2z+a_1)$. At a root, $2z+a_1=z-\bar z$, so the modulus is $r/(2r\abs{\sin\theta})$.
 \end{proof}
+The 30 Hz design of \eqref{eq:fftrecon} has the following values from the roots of its three denominator polynomials. The geometric band center cannot stand in for each pole angle.
+\[
+\begin{array}{ccc}
+ r & \theta\ (\text{rad}) & \abs{\partial z/\partial a_1}\\ \hline
+ 0.780056&0.192086&2.6191\\
+ 0.832816&0.572109&0.9235\\
+ 0.950254&0.150804&3.3282
+\end{array}
+\]
+These are absolute component sensitivities. A conditioning ratio against a degree-six polynomial would require a specified coefficient perturbation model.
 
-\subsection{Numerical Stability and Division Guards}
-Under IEEE-754 double precision ($u=2^{-53}$), max-shifted softmax and log-sum-exp keep all exponents in $(-\infty,0]$, preventing overflow. Every quotient in the pipeline carries an analytic lower bound or explicit floor: $\mathrm{IOD}$ is bounded by minimum face size; AU and MFCC standard deviations carry $\max(\cdot,0.03)$ and $\max(\cdot,1.5)$ floors; Boersma autocorrelation carries the $0.15$ floor; and spectral ratios carry $+10^{-10}$. Consequently, no $\mathrm{NaN}$ or $\infty$ can arise along the estimation path.
+\begin{proposition}[Random pixel sampling and embedding reuse]\label{prop:cache}
+For $n$ independent uniform draws with replacement from a fixed population of pixels with luminance in $[0,255]$, Hoeffding's inequality gives
+\[
+ \Prob(\abs{\bar Y_n-\mu_Y}\ge7.5)\le 2\exp(-2n\cdot7.5^2/255^2).
+\]
+For a fixed unit template and unit embeddings satisfying Assumption~\ref{ass:lipschitz}, changing the input by at most $\delta$ in Frobenius norm changes cosine distance by at most $L_\phi\delta$.
+\end{proposition}
+\begin{proof}
+Apply the bounded independent sum inequality \cite{hoeffding}. At $n=4000$ the right side is about $0.001975$. Solving for a target of $10^{-3}$ gives $n\ge\lceil255^2\ln(2000)/(2\cdot7.5^2)\rceil=4394$. For a unit template $e$, Cauchy--Schwarz gives $\abs{\ip e{\phi(X)-\phi(X')}}\le\norm{\phi(X)-\phi(X')}_2$. Apply the Lipschitz assumption. If both inputs change by at most $\delta$, use the triangle inequality to obtain $2L_\phi\delta$.
+\end{proof}
+The ROI routine uses deterministic indices from a linearly spaced grid. The sampling confidence above does not apply. The recognition cache checks RMS difference of $64\times64\times3$ thumbnails. On those thumbnails Frobenius distance equals RMS times $\sqrt{12288}$. Downsampling may hide detail, so this test does not bound the full input distance. Cache hit rates must be measured.
+
+\subsection{Numerical stability and division guards}
+For finite logits and positive finite inverse temperature, subtracting the maximum makes exponent arguments nonpositive and leaves at least one zero. When the intermediate operations are representable, the denominator is between 1 and the class count. Small exponentials may underflow. A zero probability contributes zero to entropy by continuity. A vector of entirely negative infinities needs special handling in log-domain normalization.
+
+ROI fallback, scale floors, spectral sentinels and curvature checks are local safeguards. They do not repair every nonfinite input. A minimum face box size alone does not guarantee a positive interocular distance. Validate timestamps, shapes, sample rates and finite inputs before applying these models. Treat missing estimates separately from zero measurements. Signal code often uses double precision, while image and neural paths also use lower precision.
 
 % ============================================================================
 \appendix
@@ -844,7 +974,7 @@ Symbol & Value / Domain & Meaning and role \\
 $I_{\min}, I_{\max}$ & $15, 242$ & Valid skin luma bounds; defines glare fraction \\
 $[f_{\text{low}}, f_{\text{high}}]$ & $[0.72, 3.00]\text{ Hz}$ & Cardiac bandpass edges ($43$--$180\text{ BPM}$) \\
 $f_s$ (video / audio) & $30\text{ Hz}$ / $16\text{ kHz}$ & Uniform resampling and audio rates \\
-$W$ (POS/CHROM) & $1.6\text{ s}$ ($L=48$) & Chrominance projection window ($S=L/2$) \\
+$W$ (POS/CHROM) & $1.6\text{ s}$ ($L=48$ nominal) & Chrominance projection window ($S=L/2$) \\
 $N_{\text{FFT}}$ & $\max(2048, 2^{\lceil\log_2 4N\rceil})$ & Zero-padded spectral estimation length \\
 $f_{\min}, \beta, f_d$ & $1.6\text{ Hz}, 0.16, 1.0\text{ Hz}$ & One-Euro adaptive low-pass parameters \\
 $c_{\text{MAD}}$ & $1.482602$ & $1/\Phi^{-1}(3/4)$, Gaussian MAD scale \\
@@ -857,5 +987,20 @@ $P_k, \hat{h}_k, K_k$ & $\R_{>0}, \R, (0,1)$ & Kalman HR variance, state estimat
 \bottomrule
 \end{tabular}
 \end{table}
+\clearpage
+\section{Verification and limits of interpretation}
+\paragraph{Reproducible checks.} The project tests cover synthetic pulse and audio signals, window aggregation, filtering, calibration and model execution. The companion mathematical audit records additional numerical checks. Results on generated arrays characterize those inputs only.
 
+\paragraph{Pulse and variability.} To validate on people, pair timestamped camera estimates with a synchronized reference. Report rate error, bias, agreement limits and the fraction of eligible windows producing an estimate. Analyze pulse intervals separately from ECG intervals. Stratify by motion, expression, lighting, device and sampling rate. Count rejected windows and report the duration used for each variability statistic.
+
+\paragraph{Affect and uncertainty.} Separate subjects across fitting, calibration and testing. Distinguish observable actions such as smiling from self-reported feelings. For each target, state how labels were obtained. Report per-class counts, confusion matrices and reliability curves. For prediction sets include empirical coverage and mean set size. Quantify uncertainty by resampling independent subjects when repeated windows share a person.
+
+\paragraph{Liveness and runtime.} Evaluate the complete gate on genuine and presentation-attack recordings, including common illumination changes. Report both error directions. Measure median and high-percentile latency on specified hardware, distinguishing cold initialization, frame updates and window recomputation. No clinical, diagnostic or attack-detection performance follows from these derivations alone.
+
+\begin{thebibliography}{9}
+\bibitem{butter} SciPy contributors. \href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.butter.html}{Butterworth digital and analog filter design}. SciPy Signal API.
+\bibitem{billman} G. E. Billman (2013). \href{https://doi.org/10.3389/fphys.2013.00026}{The LF/HF ratio does not accurately measure cardiac sympatho-vagal balance}. \emph{Frontiers in Physiology} 4, 26.
+\bibitem{conformal} A. N. Angelopoulos and S. Bates (2022). \href{https://arxiv.org/abs/2107.07511}{A Gentle Introduction to Conformal Prediction and Distribution-Free Uncertainty Quantification}. arXiv:2107.07511.
+\bibitem{hoeffding} W. Hoeffding (1963). \href{https://doi.org/10.1080/01621459.1963.10500830}{Probability inequalities for sums of bounded random variables}. \emph{Journal of the American Statistical Association} 58, 13--30.
+\end{thebibliography}
 \end{document}
