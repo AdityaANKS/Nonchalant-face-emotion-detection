@@ -1,5 +1,7 @@
 # Working with this project
 
+Continue desktop and monitoring feature development on `feature/nonchalant-desktop`, based on `main`. Keep `main` unchanged unless the user requests a merge or a different branch.
+
 Use the local SpannerCG graph for Python code navigation and impact analysis.
 From the repository root on Windows, run these commands with Node.js 22.16+
 (use `npx` on other platforms).

@@ -14,6 +14,7 @@ mediapipe==1.5.0
 numpy==2.6.0
 opencv-contrib-python==5.1.0.95
 packaging==26.4
+pandas==3.1.2
 pefile==2024.8.26
 pillow==13.0.0
 pluggy==1.7.0

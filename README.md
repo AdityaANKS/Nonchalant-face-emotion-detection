@@ -1,14 +1,16 @@
 # Nonchalant Face Emotion Detection & Pulse Reader
 
-**Nonchalant 0.3.0** is a local webcam monitor for facial movements, blink trends and estimated pulse. Optional microphone analysis adds voice cues. The experimental labels are hypotheses for personal reflection. They cannot establish someone's feelings, honesty or health.
+**Nonchalant 0.3.1** is a local webcam monitor for facial movements, blink trends and estimated pulse. Optional microphone analysis adds voice cues. The experimental labels are hypotheses for personal reflection. They cannot establish someone's feelings, honesty or health.
 
 ## Windows desktop
 
-Open `Nonchalant-0.3.0-x64.msi` from the local `dist` folder and launch **Nonchalant** from Start. For a portable run, open `dist/Nonchalant/Nonchalant.exe` and keep its entire folder together. These are local build outputs. See the [build and validation guide](docs/DESKTOP.md) for source checkouts.
+**With the full project environment**, double-click [Start Full Desktop.cmd](Start%20Full%20Desktop.cmd). This launcher uses the project's Python environment, including optional DeepFace and PyTorch models. Open **Options** before starting to choose modules. Use **Live details** during a session for measurements, evidence and optional model results.
+
+**For standalone use**, open `dist/v0.3.1/Nonchalant-0.3.1-x64.msi` and launch **Nonchalant 0.3.1** from Start, or open `dist/v0.3.1/Nonchalant/Nonchalant.exe` with its entire folder. The lightweight package omits PyTorch and DeepFace. These are local build outputs. See the [build and validation guide](docs/DESKTOP.md) for source checkouts.
 
 ![Desktop setup with the camera off](docs/desktop-setup.png)
 
-Choose camera 0 and Auto, then press **Start session**. Relax in even lighting for about 20 seconds. Read the signal check if measurements are hidden. Select a feeling to label a reliable moment. **Stop session** releases the sensors and clears temporary observations. Feedback retention is opt-in.
+Choose camera 0 and Auto, then press **Start session**. Facial actions appear immediately. Baseline learning runs for about 20 seconds in the background. Movement can interrupt pulse estimates while facial tracking continues. Select a feeling to label a reliable moment. **Stop session** releases the sensors and clears temporary observations. Feedback retention is opt-in.
 
 > **Looking for the deep math, neural network architecture & DSP internals?**
 > Read the detailed **[Pro Engineering README (`docs/PRO_README.md`)](docs/PRO_README.md)** for the full technical breakdown (rPPG bandpass equations, One-Euro filters, Eye-Line Alignment, `AudioConv1DEncoder`, SSL contrastive pretraining, and CUDA GPU threading)!
@@ -56,6 +58,14 @@ For training or session extraction, install `.[training]`. For the full test sui
 ## CLI consent and storage
 
 The monitor starts with camera analysis only. Add `--audio` for the microphone, `--deepface` for optional anti-spoofing, `--age-gender` for demographic models, or `--kev` to send summaries to the configured Kev URL. The CLI may download missing models. The packaged desktop works offline. The CLI `--all` preset selects magnification, exposure lock and an available fusion checkpoint. It does not grant these permissions.
+
+## Classic full monitor command
+
+Paste this in PowerShell from the project root to use the OpenCV view, microphone, liveness, age and gender estimates, profile matching, session files and local Kev. This sends observations to the configured local Kev service and writes plaintext telemetry. Omit `--kev` if the server is unavailable. Use `--profile-name myname` to enroll a new profile. The default encrypted CLI profile path differs from the older JSON file and from desktop storage.
+
+```powershell
+.\.venv\Scripts\python.exe -m nonchalant_affect monitor --source 0 --all --audio --deepface --age-gender --profiles --save-session --kev
+```
 
 ## Easy Commands by Feature
 

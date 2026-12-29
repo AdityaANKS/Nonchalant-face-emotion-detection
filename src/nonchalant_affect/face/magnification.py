@@ -46,19 +46,13 @@ class TemporalMotionMagnifier:
         if len(self._frames) < 8:
             return frame_rgb.copy()
 
-        stack = np.stack(self._frames, axis=0)  # (T, H, W, C)
-        t_len = stack.shape[0]
-        freqs = np.fft.rfftfreq(t_len, d=1.0 / max(1.0, self.fs))
-        mean_frame = np.mean(stack, axis=0, keepdims=True)
-        centered = stack - mean_frame
-
-        spec = np.fft.rfft(centered, axis=0)
-        band = (freqs >= self.low_hz) & (freqs <= self.high_hz)
-        spec[~band] = 0.0
-        motion_band = np.fft.irfft(spec, n=t_len, axis=0)
-
-        # Magnify only the latest frame in the buffer
-        latest_delta = motion_band[-1] * self.alpha
+        # A bandpass is a circular convolution. Only its last output is displayed.
+        n = len(self._frames)
+        freqs = np.fft.rfftfreq(n, d=1.0 / max(1.0, self.fs))
+        kernel = np.fft.irfft(((freqs >= self.low_hz) & (freqs <= self.high_hz)).astype(float), n=n)
+        latest_delta = np.zeros_like(small)
+        for weight, sample in zip(kernel[::-1], self._frames):
+            cv2.addWeighted(latest_delta, 1.0, sample, float(weight * self.alpha), 0, dst=latest_delta)
         magnified = np.clip(frame_rgb.astype(np.float32) + latest_delta, 0.0, 255.0)
         return magnified.astype(np.uint8)
 

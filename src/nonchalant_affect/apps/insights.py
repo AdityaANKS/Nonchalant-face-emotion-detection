@@ -20,14 +20,14 @@ def guidance(step, frame_width, brightness):
     if step.roi.glare_detected or brightness > 230:
         return "Glare", "Move the light or tilt the camera."
     if step.face_dynamics.head_motion > 0.075 or step.face_dynamics.expression_activity >= 0.45:
-        return "Movement", "Hold still and relax your face."
+        return "Movement", "Pulse paused during motion. Facial tracking continues."
     if step.pulse is None:
-        return "Sampling", "Keep still while the pulse window fills."
+        return "Sampling", "Building the pulse signal in the background."
     if not step.pulse.liveness_ok:
         return "Interference", "Try steady lighting away from a bright screen."
     if (not step.hrv or not step.hrv.is_valid or step.estimate.rppg_stale
             or step.estimate.hr_bpm is None):
-        return "Weak pulse", "Keep still in even light. Pulse is hidden."
+        return "Weak pulse", "Pulse unavailable. Facial tracking continues."
     return "Good", "Signal is usable. These are estimates."
 
 

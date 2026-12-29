@@ -1,6 +1,6 @@
 [project]
 name = "nonchalant-affect"
-version = "0.3.0"
+version = "0.3.1"
 description = "Subtle/nonchalant facial micro-movement and rPPG pulse/HRV multimodal affective analysis, self-supervised training, and controlled data collection."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

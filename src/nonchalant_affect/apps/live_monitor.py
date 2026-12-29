@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 from nonchalant_affect.apps.performance import Governor
+from nonchalant_affect.apps.activity import headline
 import json
 import math
 from pathlib import Path
@@ -353,7 +354,9 @@ class AffectPipelineSession:
 
         # Calibration vs live inference
         if not self.baseline.calibrated and face_obs.detected and not roi.occluded:
-            self.calibrator.add_sample(face_dyn, self._latest_hrv)
+            # A strong pose is valid facial activity, but not a resting-baseline sample.
+            if face_dyn.expression_activity < 0.45 and not face_dyn.yawn_active:
+                self.calibrator.add_sample(face_dyn, self._latest_hrv)
             if self.calibrator.is_ready(timestamp_s):
                 self.baseline = self.calibrator.build_baseline()
 
@@ -390,7 +393,7 @@ class AffectPipelineSession:
             ),
         )
 
-        # Resting baseline changes require a user-confirmed sample (desktop).
+        # Feedback is kept separate from the measured baseline.
         return FrameStepOutput(
             timestamp=timestamp_s,
             face_obs=face_obs,
@@ -433,10 +436,13 @@ def draw_hud_overlay(
     cv2.addWeighted(overlay, 0.74, canvas, 0.26, 0.0, canvas)
 
     est = step.estimate
-    y = 34
+    y = 31
+    activity = headline(step).replace("·", "/").split("•")[0]
+    cv2.putText(canvas, activity[:42], (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (160, 255, 190), 1)
+    y += 23
     if not step.is_calibrated:
         pct = int(round(step.calibration_progress * 100))
-        cv2.putText(canvas, f"CALIBRATING NEUTRAL: {pct}%", (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 215, 255), 2)
+        cv2.putText(canvas, f"LEARNING BASELINE: {pct}%", (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 215, 255), 2)
     else:
         if est.occluded:
             color = (0, 165, 255)
@@ -831,6 +837,7 @@ def run_live_monitor(
     profile_name: str | None = None,
     auto_load_profile: bool = False,
     preset: str = "auto",
+    desktop=None,
 ) -> None:
     """Launch live webcam/video monitor with zero-photo archiving, DeepFace, & optional GPU fusion."""
     governor = Governor(preset)
@@ -896,6 +903,9 @@ def run_live_monitor(
     if enable_audio and not is_file:
         mic = MicrophoneStreamer(config=cfg.audio, device=audio_device)
         if not mic.start(t0=t0):
+            if desktop is not None:
+                cap.release()
+                raise RuntimeError("Microphone unavailable. Check permissions or disable it.")
             mic = None
 
     last_vocal_eval_t = -1e9
@@ -946,12 +956,17 @@ def run_live_monitor(
     profile_saved = False
 
     try:
-        with FacialDetector(model_path=model_path, backend=backend, running_mode="VIDEO") as det:
+        with FacialDetector(model_path=model_path, backend=backend, running_mode="VIDEO",
+                            auto_download=desktop is None) as det:
             session = AffectPipelineSession(config=cfg, detector=det)
             latest_session = session
-            while True:
+            blocked = False
+            ignore_before = -1.0
+            while desktop is None or not desktop.isInterruptionRequested():
                 ok, frame_bgr = cap.read()
                 if not ok:
+                    if desktop is not None and not is_file:
+                        raise RuntimeError("Camera disconnected. Reconnect it and start again.")
                     break
 
                 ts = (frame_idx / float(file_fps)) if is_file else (time.monotonic() - t0)
@@ -959,6 +974,27 @@ def run_live_monitor(
 
                 start_step = time.perf_counter()
                 governor.apply(session)
+                obs = None
+                if desktop is not None:
+                    obs = det.detect(frame_rgb, ts)
+                    multiple = obs.tracked_faces_count > 1
+                    if desktop.reset or (multiple and not blocked):
+                        session.recalibrate()
+                        latest_df = latest_vocal = latest_kev = None
+                        latest_face_visible, latest_lip_motion = False, 0.0
+                        profile_loaded = bool(desktop.reset)
+                        ignore_before = ts
+                        for ring in (vis_ring, phys_ring, audio_ring, kev_est_ring):
+                            ring.clear()
+                        gpu_cached_kv = gpu_last_ctx_sig = gpu_note = None
+                        if magnifier:
+                            magnifier.reset()
+                        desktop.reset = False
+                    blocked = multiple
+                    if blocked:
+                        desktop.present(frame_rgb, None, governor, ts, 0, None, None, None)
+                        frame_idx += 1
+                        continue
                 if mic is not None and (ts - last_vocal_eval_t) >= governor.budget.voice_s:
                     last_vocal_eval_t = ts
                     latest_vocal = mic.analyze_latest(
@@ -970,6 +1006,8 @@ def run_live_monitor(
 
                 if deepface_worker is not None:
                     latest_df = deepface_worker.latest()
+                    if latest_df and latest_df.timestamp < ignore_before:
+                        latest_df = None
                     if (
                         not profile_loaded
                         and auto_load_profile
@@ -986,7 +1024,7 @@ def run_live_monitor(
                             session.load_saved_baseline(prof.baseline, profile_id=prof.profile_id)
                             profile_loaded = True
 
-                step = session.step_frame(frame_rgb, ts, vocal=latest_vocal, deepface=latest_df)
+                step = session.step_frame(frame_rgb, ts, face_obs=obs, vocal=latest_vocal, deepface=latest_df)
                 governor.observe(time.perf_counter() - start_step, ts)
                 latest_lip_motion = step.face_dynamics.lip_motion
                 latest_face_visible = step.face_obs.detected and not step.roi.occluded
@@ -1123,7 +1161,11 @@ def run_live_monitor(
                 fps_ema = inst_fps if fps_ema is None else (0.9 * fps_ema + 0.1 * inst_fps)
 
                 manual_marker = False
-                if not headless:
+                if desktop is not None:
+                    desktop.present(frame_rgb, step, governor, ts, fps_ema, magnifier, latest_kev, gpu_note)
+                    manual_marker = desktop.marker
+                    desktop.marker = False
+                elif not headless:
                     hud = draw_hud_overlay(
                         frame_bgr,
                         step,
@@ -1158,7 +1200,8 @@ def run_live_monitor(
                 frame_idx += 1
     finally:
         if deepface_worker is not None:
-            latest_df = deepface_worker.latest() or latest_df
+            if desktop is None:
+                latest_df = deepface_worker.latest() or latest_df
             deepface_worker.stop()
         if kev_worker is not None:
             kev_worker.stop()
@@ -1188,7 +1231,8 @@ def run_live_monitor(
             )
         if archiver is not None and latest_session is not None:
             summary = archiver.finalize(latest_session.baseline)
-            print(format_summary_text(summary))
+            if desktop is None:
+                print(format_summary_text(summary))
             if kev_enabled:
                 kev_final = KevDecisionClient(kev_cfg).decide(format_summary_state(summary))
                 if kev_final.ok:

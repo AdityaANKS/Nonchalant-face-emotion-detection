@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from nonchalant_affect.apps.live_monitor import FrameStepOutput
+from nonchalant_affect.apps.activity import actions
 from nonchalant_affect.face.action_units import AU_NAMES
 from nonchalant_affect.fusion.baseline import SubjectBaseline
 
@@ -35,6 +36,7 @@ def _step_to_flat_record(
         "spoof_suspected": bool(est.spoof_suspected),
         "glare_detected": bool(step.roi.glare_detected),
         "state_label": est.state_label,
+        "facial_actions": " | ".join(actions(step)),
         "confidence": round(float(est.confidence), 4),
         "arousal_score": round(float(est.arousal_score), 4),
         "valence_tendency": round(float(est.valence_tendency), 4),

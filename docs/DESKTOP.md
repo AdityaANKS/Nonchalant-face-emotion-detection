@@ -1,11 +1,26 @@
-# Desktop monitor and validation · 0.3.0
+# Desktop monitor and validation · 0.3.1
 
 Use the Windows x64 MSI or open the portable Nonchalant.exe with its _internal folder beside it. The MSI targets the current user's LocalAppData folder and adds a Start menu shortcut. Uninstall from Windows Settings → Apps. The build is unsigned. Test on a clean Windows machine before distribution.
+
+## Choose a launcher
+
+For an existing checkout with the full dependencies, double-click **Start Full Desktop.cmd**. It runs `.venv/Scripts/pythonw.exe -m nonchalant_affect desktop` from this folder. For a standalone build use the versioned executable or installer under `dist/v0.3.1`. If the older version is installed, the two shortcuts are separate. Choose **Nonchalant 0.3.1**.
+
+| Feature | Standalone | Full project |
+|---|---|---|
+| Facial actions, blink and pulse, voice, feedback | Yes | Yes |
+| ROI outlines, magnified preview, exposure lock | Options | Options |
+| Session archives and Mark button | Options | Options |
+| Kev decisions | Requires local server | Requires local server |
+| DeepFace, liveness, demographics and profile matching | No | Requires DeepFace and PyTorch |
+| Trained fusion | No | Requires PyTorch and `models/multimodal_fusion.pt` |
+
+**Live details** shows the active facial action units, eye closure, blink duration, gaze shifts, voice source, acoustic measurements, pulse quality, variability and experimental scores. With motion magnification enabled the preview is amplified while the engine analyzes the original frames. The CLI retains its side-by-side view. The [classic command](../README.md#classic-full-monitor-command) opens that view.
 
 ## First session
 
 1. Sit alone facing a steady light. Select camera 0 and Auto. Try camera 1 for an external camera. Microphone access uses the system default input only if selected.
-2. Press **Start session**. Stay relaxed while the baseline fills. Use **Recalibrate** after changing posture or lighting. A second detected face pauses desktop inference and resets calibration. The preview remains visible. Stop the session before someone else takes your place.
+2. Press **Start session**. The preview describes visible actions immediately. A smile can appear while baseline learning is in progress. Strong poses are skipped when fitting the resting baseline. Recent actions remain visible for up to eight seconds. Use **Recalibrate** after changing posture or lighting. A second detected face pauses desktop inference and resets calibration. The preview remains visible. Stop the session before someone else takes your place.
 3. Pulse is estimated from face color changes. RMSSD measures variation between successive estimated beat intervals. It can remain blank even with a pulse reading. A gap in the graph means no usable measurement. Motion, glare or uneven lighting can cause misleading estimates.
 4. Read the cues alongside each experimental state. They describe observed features used by the rules, not causal explanations or a validated probability of an emotion. A label can change without your feelings changing.
 5. If you want to teach the app, select your actual feeling. Undo removes the most recent label. The app compares six normalized features with earlier examples. It shows a separate personal hint only if the three closest examples agree and each falls within Euclidean distance 0.3. The threshold is experimental. The base classifier and resting baseline never train on predicted feelings. Voice on and off may produce different matches.
@@ -13,7 +28,9 @@ Use the Windows x64 MSI or open the portable Nonchalant.exe with its _internal f
 
 ## Privacy and deletion
 
-Desktop processing runs locally without Kev, DeepFace identity matching, demographic models or session archiving. The Windows **Remember feedback** option stores up to 500 timestamped labels and feature vectors at `%LOCALAPPDATA%\Nonchalant\feedback.dpapi`. It uses Windows user-bound DPAPI. Expired records are pruned on app launch, when loaded and hourly while running. Programs running as the same Windows user may access that data. **Delete feedback** clears both stored and current desktop labels. Uninstalling the app may leave feedback behind.
+Desktop processing starts with Kev, DeepFace identity matching, demographic models and session archiving disabled. **Options** lets you opt in. Kev receives derived observations at 127.0.0.1:8009. The separate server must be started independently. DeepFace may download missing model weights.
+
+Enabled session recording writes plaintext telemetry including facial actions, events and summaries to `%LOCALAPPDATA%\Nonchalant\sessions`. Use **Mark** during a recorded session to insert a marker. Enabled profile matching uses `%LOCALAPPDATA%\Nonchalant\profiles.dpapi`. Entering a name enrolls or updates an embedding and baseline. Exit the app before removing those files. Delete feedback only removes feedback. The Windows **Remember feedback** option stores up to 500 timestamped labels and feature vectors at `%LOCALAPPDATA%\Nonchalant\feedback.dpapi`. It uses Windows user-bound DPAPI. Expired records are pruned on app launch, when loaded and hourly while running. Programs running as the same Windows user may access that data. **Delete feedback** clears both stored and current desktop labels. Uninstalling the app may leave feedback behind.
 
 CLI profile matching requires `--profiles`. Enrollment requires `--profile-name NAME`. The Windows default is `data/subject_profiles.dpapi`. A legacy `--profile-db data/subject_profiles.json` remains plaintext. On other operating systems use an explicit JSON path only if that storage is acceptable. No migration or deletion of existing files occurs. Close the CLI and remove the chosen profile file to erase all its profiles. Separately remove any CLI session and export files you chose to create. Check whether your folder syncs to OneDrive. The desktop deletion control never touches CLI files or backups.
 

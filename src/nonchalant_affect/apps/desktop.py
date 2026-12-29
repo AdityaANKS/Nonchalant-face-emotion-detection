@@ -12,6 +12,9 @@ from PySide6.QtWidgets import (
     QMessageBox, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from PySide6.QtWidgets import QTabWidget, QPlainTextEdit
+from nonchalant_affect.apps.activity import actions, headline
+from nonchalant_affect.apps.desktop_options import Options, details
 from nonchalant_affect.apps.desktop_worker import Monitor, model_path
 from nonchalant_affect.apps.insights import Feedback, features
 
@@ -110,12 +113,16 @@ class Window(QWidget):
         self.remember = QCheckBox("Remember feedback for 30 days")
         self.remember.setEnabled(sys.platform == "win32")
         self.remember.setToolTip("Only scores and your labels are saved, encrypted for your Windows account.")
+        self.options = Options(self, self.path.parent)
+        self.configure = QPushButton("Options")
+        self.configure.clicked.connect(self.options.exec)
         self.start = QPushButton("Start session")
         self.start.setObjectName("primary")
         self.start.clicked.connect(self.toggle)
         for widget in (label("Camera"), self.camera, label("Mode"), self.preset, self.audio, self.remember):
             setup.addWidget(widget)
         setup.addStretch()
+        setup.addWidget(self.configure)
         setup.addWidget(self.start)
         root.addLayout(setup)
 
@@ -133,13 +140,25 @@ class Window(QWidget):
         self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.view.setMinimumSize(370, 210)
         left.addWidget(self.view, 1)
+        self.activity = label("", "teal")
+        self.activity.setWordWrap(True)
+        left.addWidget(self.activity)
+        self.recent = label("", "small")
+        self.recent.setWordWrap(True)
+        left.addWidget(self.recent)
         self.calibration = label("Baseline", "small")
         left.addWidget(self.calibration)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         left.addWidget(self.progress)
         signals, right = card()
-        grid.addWidget(signals, 0, 1)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(signals, "Overview")
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setStyleSheet("background:white;padding:8px;border:0")
+        self.tabs.addTab(self.details, "Live details")
+        grid.addWidget(self.tabs, 0, 1)
         right.addWidget(label("SIGNAL CHECK", "small"))
         self.quality = label("", "teal")
         self.tip = label("")
@@ -178,6 +197,10 @@ class Window(QWidget):
         undo.clicked.connect(self.undo)
         row.addWidget(undo)
         row.addStretch()
+        self.mark = QPushButton("Mark")
+        self.mark.setToolTip("Mark an event when session saving is enabled")
+        self.mark.clicked.connect(self.mark_event)
+        row.addWidget(self.mark)
         self.reset = QPushButton("Recalibrate")
         self.reset.clicked.connect(self.recalibrate)
         row.addWidget(self.reset)
@@ -187,7 +210,8 @@ class Window(QWidget):
         bottom.addLayout(row)
         self.note = label("", "small")
         bottom.addWidget(self.note)
-        root.addWidget(label("On this device only    /    No photo, audio or session files    /    Estimates cannot determine feelings or diagnose conditions.", "small"))
+        self.privacy = label("", "small")
+        root.addWidget(self.privacy)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(33)
@@ -207,9 +231,17 @@ class Window(QWidget):
             self.note.setText("Stored feedback could not be read. Delete it or use session-only feedback.")
 
     def idle(self):
-        self.view.setText("Find even light and sit comfortably.\n\nChoose your camera, then start a session.\nRelax for 20 seconds to set your baseline.")
+        self.view.setText("Find even light and sit comfortably.\n\nChoose your camera, then start a session.\nFacial actions appear as soon as tracking starts.")
         self.info.setText("SETUP    /    CAMERA PREVIEW")
-        self.calibration.setText("Calibration begins when your face is visible.")
+        self.calibration.setText("Baseline learning runs in the background.")
+        self.privacy.setText("Private by default    /    See Options for recording and models    /    Estimates cannot determine feelings.")
+        self.activity.setText("Facial activity")
+        self.recent.setText("Recent actions will appear here.")
+        self.details.setPlainText("Start a session to inspect facial movement, pulse, voice and model output.")
+        self.history = deque(maxlen=3)
+        self.previous_actions = ()
+        self.last_details = -1
+        self.mark.setEnabled(False)
         self.progress.setValue(0)
         self.trend.values.clear()
         self.trend.update()
@@ -237,7 +269,16 @@ class Window(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Cannot load feedback", str(exc))
             return
-        self.worker = Monitor(self.camera.currentIndex(), self.preset.currentText().lower(), self.audio.isChecked())
+        cfg = self.options.settings()
+        self.worker = Monitor(self.camera.currentIndex(), self.preset.currentText().lower(), self.audio.isChecked(), **cfg)
+        self.configure.setEnabled(False)
+        self.mark.setEnabled(cfg["save_session"])
+        self.privacy.setText("    /    ".join([
+            "Saving telemetry" if cfg["save_session"] else "Session recording off",
+            "Local Kev on" if cfg["kev_enabled"] else "Kev off",
+            "DeepFace on" if cfg["deepface_enabled"] else "DeepFace off",
+            "Motion magnified" if cfg["magnify"] else "Standard preview",
+        ]))
         self.worker.failed.connect(self.error)
         self.worker.finished.connect(self.stopped)
         for widget in (self.camera, self.preset, self.audio, self.remember):
@@ -252,10 +293,14 @@ class Window(QWidget):
         QMessageBox.warning(self, "Monitor stopped", msg)
 
     def stopped(self):
+        folder = self.worker.options.get("session_dir")
+        self.configure.setEnabled(True)
         self.worker.deleteLater()
         self.worker = None
         self.feedback = Feedback()
         self.idle()
+        if folder and (folder / "summary.json").exists():
+            self.privacy.setText(f"Session saved in {folder}")
         self.start.setText("Start session")
         for widget in (self.camera, self.preset, self.audio, self.start):
             widget.setEnabled(True)
@@ -271,6 +316,10 @@ class Window(QWidget):
             event.ignore()
         else:
             event.accept()
+
+    def mark_event(self):
+        if self.worker and self.mark.isEnabled():
+            self.worker.marker = True
 
     def recalibrate(self):
         if self.worker:
@@ -317,7 +366,18 @@ class Window(QWidget):
         ready = bool(step and step.is_calibrated)
         pct = int(100 * step.calibration_progress) if step else 0
         self.progress.setValue(pct)
-        self.calibration.setText("Baseline ready" if ready else f"Relax and look ahead    /    Calibrating {pct}%")
+        self.calibration.setText("Baseline ready" if ready else f"Learning baseline in background    /    {pct}%")
+        self.activity.setText(headline(step))
+        current = actions(step)
+        if not step or not step.face_obs.detected:
+            self.history.clear()
+        for action in current:
+            if action not in self.previous_actions:
+                self.history.appendleft((now, action))
+        self.previous_actions = current
+        recent = [name for t, name in self.history if now - t < 8]
+        self.recent.setText(("Recent    /    " + "   ·   ".join(dict.fromkeys(recent))) if recent
+                            else ("Tracking visible movements" if step and step.face_obs.detected else "Tracking paused"))
         valid = quality == "Good"
         bpm = step.estimate.hr_bpm if valid else None
         rmssd = step.estimate.rmssd_ms if valid else None
@@ -328,11 +388,24 @@ class Window(QWidget):
             self.last_sample = now
             self.trend.values.append(bpm)
             self.trend.update()
-        self.vector = features(step) if ready and valid else None
+        if self.tabs.currentIndex() == 1 and (now - self.last_details >= .2 or not step):
+            scroll = self.details.verticalScrollBar()
+            position = scroll.value()
+            self.details.setPlainText(details(step, self.worker, valid))
+            scroll.setValue(position)
+            self.last_details = now
+        usable = bool(step and step.face_obs.detected and not step.roi.occluded)
+        self.vector = features(step) if ready and valid and usable else None
         for tag in self.tags:
             tag.setEnabled(self.vector is not None and monotonic() - self.last_feedback >= 3)
-        self.state.setText(step.estimate.state_label if self.vector else "Waiting for reliable signals")
-        self.cues.setText("\n".join(step.estimate.evidence_cues[:3]) if self.vector else "No interpretation until calibration and signal checks pass.")
+        if ready and usable:
+            e = step.estimate
+            self.state.setText(e.state_label if not current or e.state_label != "Calm / Baseline Neutral" else "Visible expression")
+            self.cues.setText(f"Arousal {e.arousal_score:.2f}    Load {e.cognitive_load_score:.2f}    Sleepiness {e.sleepiness_score:.2f}\n"
+                              + ("  ·  ".join(e.evidence_cues[:2]) if valid else "Limited pulse information"))
+        else:
+            self.state.setText("Facial tracking" if usable else "Waiting for a clear face")
+            self.cues.setText("Actions are shown under the preview. See Live details for individual measurements.")
         match = self.feedback.recall(self.vector) if self.vector else None
         hint = f"Similar to your past ‘{match}’ reports" if match else "Label a moment when the signal is good."
         storage = "Encrypted" if self.feedback.path else "Session only"
