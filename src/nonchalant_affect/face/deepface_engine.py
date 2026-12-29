@@ -66,6 +66,8 @@ class DeepFaceAnalyzer:
         self._last_is_real: Optional[bool] = None
         self._last_spoof_score: Optional[float] = None
         self._last_embedding: Optional[Tuple[float, ...]] = None
+        self._last_emb_thumb: Optional[np.ndarray] = None
+        self.embedding_cache_hits: int = 0
         self._last_profile_id: Optional[str] = None
         self._last_profile_dist: Optional[float] = None
 
@@ -130,6 +132,20 @@ class DeepFaceAnalyzer:
                 error="face_crop_too_small",
             )
 
+        # Lipschitz embedding cache (Proposition 7.3): reuse embedding if aligned crop delta <= delta_e
+        thumb = cv2.resize(crop_bgr, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+        run_embedding = bool(need_embedding and self.cfg.enable_recognition)
+        if (
+            run_embedding
+            and self._last_embedding is not None
+            and self._last_emb_thumb is not None
+            and self.cfg.embedding_cache_delta_e > 0.0
+        ):
+            rms_delta = float(np.sqrt(np.mean((thumb - self._last_emb_thumb) ** 2)))
+            if rms_delta <= self.cfg.embedding_cache_delta_e:
+                run_embedding = False
+                self.embedding_cache_hits += 1
+
         err_notes: list[str] = []
         raw_out: Optional[Dict[str, Any]] = None
         if self._predictor_override is not None:
@@ -140,7 +156,7 @@ class DeepFaceAnalyzer:
                     bbox_xywh=raw_box,
                     need_age_gender=need_age_gender and self.cfg.enable_age_gender,
                     need_antispoof=need_antispoof and self.cfg.enable_antispoof,
-                    need_embedding=need_embedding and self.cfg.enable_recognition,
+                    need_embedding=run_embedding,
                 )
                 self._device_label = str(raw_out.get("device", self._device_label))
             except Exception as exc:
@@ -172,7 +188,7 @@ class DeepFaceAnalyzer:
                 raw_box=raw_box,
                 need_age_gender=need_age_gender and self.cfg.enable_age_gender,
                 need_antispoof=need_antispoof and self.cfg.enable_antispoof,
-                need_embedding=need_embedding and self.cfg.enable_recognition,
+                need_embedding=run_embedding,
                 err_notes=err_notes,
             )
 
@@ -216,6 +232,7 @@ class DeepFaceAnalyzer:
             if "embedding" in raw_out and raw_out["embedding"] is not None:
                 emb = tuple(float(v) for v in raw_out["embedding"])
                 self._last_embedding = emb
+                self._last_emb_thumb = thumb
                 if self.profile_store is not None:
                     matched, dist = self.profile_store.match(
                         emb,

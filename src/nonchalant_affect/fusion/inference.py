@@ -13,6 +13,13 @@ from nonchalant_affect.audio.features import VocalMetrics
 from nonchalant_affect.config import FusionConfig
 from nonchalant_affect.face.action_units import AU_NAMES, FacialDynamicsSample
 from nonchalant_affect.fusion.baseline import SubjectBaseline
+from nonchalant_affect.fusion.calibration_and_hmm import (
+    AffectHMM,
+    ConformalAffectPredictor,
+    DwellTimeFilter,
+    STATE_PROB_NAMES,
+    normalized_predictive_entropy,
+)
 from nonchalant_affect.rppg.hrv import HRVMetrics
 
 
@@ -54,6 +61,9 @@ class AffectEstimate:
     antispoof_is_real: bool | None = None
     antispoof_score: float | None = None
     profile_id: str | None = None
+    hmm_state_probabilities: Dict[str, float] = field(default_factory=dict)
+    predictive_entropy: float = 0.0
+    conformal_set: Tuple[str, ...] = field(default_factory=tuple)
 
 
 class MultimodalAffectFuser:
@@ -66,6 +76,8 @@ class MultimodalAffectFuser:
         vocal_hold_seconds: float = 3.0,
         exaggerated_expr_threshold: float = 0.48,
         state_hold_seconds: float = 0.0,
+        dwell_updates: int | None = None,
+        conformal_predictor: ConformalAffectPredictor | None = None,
     ) -> None:
         self.cfg = config or FusionConfig()
         self.au_history_seconds = float(au_history_seconds)
@@ -77,6 +89,11 @@ class MultimodalAffectFuser:
         self._stable_state: Optional[str] = None
         self._candidate_state: Optional[str] = None
         self._candidate_since: float = 0.0
+        self._hmm = AffectHMM(stay_prob=self.cfg.hmm_stay_prob)
+        self._dwell = DwellTimeFilter(
+            min_dwell_updates=(self.cfg.dwell_updates if dwell_updates is None else dwell_updates)
+        )
+        self.conformal_predictor = conformal_predictor
 
     def reset(self) -> None:
         """Clear sliding facial and vocal history."""
@@ -85,6 +102,8 @@ class MultimodalAffectFuser:
         self._stable_state = None
         self._candidate_state = None
         self._candidate_since = 0.0
+        self._hmm.reset()
+        self._dwell.reset()
 
     def update(
         self,
@@ -468,13 +487,13 @@ class MultimodalAffectFuser:
         else:
             raw_state = "Calm / Baseline Neutral"
 
-        # Apply temporal state hysteresis to avoid jittery frame-by-frame flickering
+        # Apply temporal state hysteresis + discrete dwell gate to avoid frame-by-frame flickering
         if self.state_hold_seconds <= 0.0 or self._stable_state is None or raw_state == "Face Hidden / Occluded":
-            state_label = raw_state
+            time_gated_state = raw_state
             self._stable_state = raw_state
             self._candidate_state = None
         elif raw_state == self._stable_state:
-            state_label = self._stable_state
+            time_gated_state = self._stable_state
             self._candidate_state = None
         else:
             if self._candidate_state != raw_state:
@@ -483,7 +502,12 @@ class MultimodalAffectFuser:
             if (face.timestamp - self._candidate_since) >= self.state_hold_seconds:
                 self._stable_state = raw_state
                 self._candidate_state = None
-            state_label = self._stable_state
+            time_gated_state = self._stable_state
+
+        state_label = self._dwell.update(
+            time_gated_state,
+            immediate=(raw_state == "Face Hidden / Occluded"),
+        )
 
         top_z = {
             AU_NAMES[i]: round(float(np.clip(z_raw[i], -99.9, 99.9)), 2)
@@ -502,22 +526,20 @@ class MultimodalAffectFuser:
             ],
             dtype=np.float64,
         )
-        exps = np.exp((raw_logits - np.max(raw_logits)) * 2.2)
+        gamma = max(1e-3, float(self.cfg.softmax_temperature))
+        exps = np.exp((raw_logits - np.max(raw_logits)) * gamma)
         probs = exps / max(float(np.sum(exps)), 1e-8)
         state_probs = {
             name: round(float(p), 4)
-            for name, p in zip(
-                (
-                    "calm_neutral",
-                    "subtle_positive",
-                    "focused_cognitive_load",
-                    "suppressed_stress",
-                    "unmasked_tension",
-                    "drowsy_fatigued",
-                ),
-                probs,
-            )
+            for name, p in zip(STATE_PROB_NAMES, probs)
         }
+        hmm_probs = self._hmm.step(state_probs)
+        pred_entropy = round(normalized_predictive_entropy(state_probs), 4)
+        conf_set = (
+            self.conformal_predictor.predict_set(state_probs)
+            if (self.conformal_predictor is not None and self.conformal_predictor.fitted)
+            else ()
+        )
 
         return AffectEstimate(
             timestamp=face.timestamp,
@@ -551,4 +573,7 @@ class MultimodalAffectFuser:
             antispoof_is_real=antispoof_is_real,
             antispoof_score=antispoof_score,
             profile_id=profile_id,
+            hmm_state_probabilities=hmm_probs,
+            predictive_entropy=pred_entropy,
+            conformal_set=conf_set,
         )

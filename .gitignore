@@ -7,6 +7,10 @@ __pycache__/
 build/
 dist/
 
+# Local environment secrets (API keys)
+.env
+.env.*
+
 # Local session recordings, personal telemetry, and downloaded/trained models
 data/
 models/*.task
@@ -22,3 +26,6 @@ logs/
 *.fls
 *.fdb_latexmk
 *.synctex.gz
+
+# Local SpannerCG code graph
+/.spannercg/

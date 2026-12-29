@@ -8,20 +8,6 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from nonchalant_affect.apps.collect_session import (
-    export_session_to_training_windows,
-    run_guided_collection,
-)
-from nonchalant_affect.apps.live_monitor import run_live_monitor
-from nonchalant_affect.apps.session_archive import format_summary_text, summarize_saved_session
-from nonchalant_affect.config import DeepFaceConfig, SystemOneConfig
-from nonchalant_affect.decision.kev_client import KevDecisionClient, format_summary_state
-from nonchalant_affect.face.deepface_engine import DeepFaceAnalyzer
-from nonchalant_affect.face.landmarker import FacialDetector
-from nonchalant_affect.fusion.profiles import SubjectProfileStore
-from nonchalant_affect.training.datasets import generate_synthetic_multimodal_dataset
-from nonchalant_affect.training.multimodal_model import train_multimodal
-from nonchalant_affect.training.ssl_pretrain import pretrain_ssl
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,8 +17,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("desktop", help="Open the private desktop monitor.")
+    validate = sub.add_parser("validate", help="Compare telemetry with timestamped independent annotations")
+    validate.add_argument("--telemetry", required=True)
+    validate.add_argument("--reference", required=True)
+    bench = sub.add_parser("benchmark", help="Benchmark synthetic signals or a local video.")
+    bench.add_argument("--video")
+    bench.add_argument("--reference", help="Reference CSV aligned to video time")
+    bench.add_argument("--preset", choices=["auto", "eco", "balanced", "research"], default="auto")
+    bench.add_argument("--seconds", type=int, default=35)
+
     # Path 1: Live monitor
     p_mon = sub.add_parser("monitor", help="Run real-time webcam or video-file affect + rPPG + voice monitor.")
+    p_mon.add_argument("--preset", choices=["auto", "eco", "balanced", "research"], default="auto")
+    p_mon.add_argument("--audio", action="store_true", help="Enable the microphone")
+    p_mon.add_argument("--save-session", action="store_true", help="Write unencrypted telemetry and summaries")
+    p_mon.add_argument("--age-gender", action="store_true")
+    p_mon.add_argument("--deepface", action="store_true", help="Enable optional liveness models")
+    p_mon.add_argument("--profiles", action="store_true", help="Match saved profiles. Enroll with --profile-name.")
     p_mon.add_argument("--source", default="0", help="Webcam index (0) or path to video file.")
     p_mon.add_argument("--calibration-sec", type=float, default=20.0, help="Neutral baseline duration in seconds.")
     p_mon.add_argument("--method", default="hybrid", choices=["hybrid", "pos", "ycgco_cg", "chrom"])
@@ -50,16 +52,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_mon.add_argument(
         "--all",
         action="store_true",
-        help="All-in-one preset: enable motion magnification, exposure lock, and Kev System One alongside DeepFace, Voice, and archiving.",
+        help="Enable magnification, exposure lock and available fusion checkpoint. Sensitive features still require explicit flags.",
     )
     p_mon.add_argument("--no-deepface", action="store_true", help="Disable DeepFace Age, Gender, MiniFASNet, and profile matching.")
     p_mon.add_argument("--no-age-gender", action="store_true", help="Skip DeepFace Age & Gender models (keep MiniFASNet + embeddings).")
     p_mon.add_argument("--no-antispoof", action="store_true", help="Disable DeepFace MiniFASNet presentation-attack detection.")
     p_mon.add_argument("--no-profiles", action="store_true", help="Disable face-embedding baseline profile auto-loading/saving.")
-    p_mon.add_argument("--profile-db", default="data/subject_profiles.json", help="JSON path for embedding + SubjectBaseline profiles.")
+    p_mon.add_argument("--profile-db", default="data/subject_profiles.dpapi", help="Windows DPAPI path for embedding + SubjectBaseline profiles.")
     p_mon.add_argument("--profile-name", default=None, help="Optional profile ID label to enroll/update (e.g. aditya).")
     p_mon.add_argument("--deepface-device", default="auto", choices=["auto", "cuda", "cpu"], help="Execution device for DeepFace models.")
-    p_mon.add_argument("--kev", action="store_true", help="Enable non-blocking jaredpalmer/kev System One decisions.")
+    p_mon.add_argument("--kev", action="store_true", help="Send numeric observations to --kev-url for decisions.")
     p_mon.add_argument("--kev-url", default="http://127.0.0.1:8009", help="Base URL for kev.serve or /v1/systemone API.")
     p_mon.add_argument("--kev-model", default="kev-latest", help="Model identifier sent to /v1/systemone.")
     p_mon.add_argument("--kev-api-key", default=None, help="Optional Bearer token for hosted /v1/systemone endpoints.")
@@ -71,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--output-dir", default="data/sessions")
     p_col.add_argument("--camera", type=int, default=0)
     p_col.add_argument("--fps", type=float, default=30.0)
+    p_col.add_argument("--audio", action="store_true", help="Record microphone audio to audio.wav")
     p_col.add_argument("--no-audio", action="store_true", help="Disable microphone audio.wav recording.")
     p_col.add_argument("--audio-device", default=None, help="Optional microphone index or name.")
 
@@ -104,6 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum = sub.add_parser("summarize-session", help="Generate non-AI deterministic summary from a saved live session.")
     p_sum.add_argument("--session-dir", required=True)
 
+    p_cmp = sub.add_parser("compare-sessions", help="Compare biometric & affect trends across two or more saved sessions.")
+    p_cmp.add_argument("--sessions", nargs="+", required=True, help="Two or more saved session directories.")
+    p_cmp.add_argument("--json", action="store_true", help="Print structured JSON comparison.")
+
+    p_prof = sub.add_parser("profiles", help="List enrolled zero-photo subject baseline profiles.")
+    p_prof.add_argument("--profile-db", default="data/subject_profiles.dpapi")
+
     p_kev = sub.add_parser("kev-decide", help="Evaluate saved summary or custom state via jaredpalmer/kev System One API.")
     p_kev.add_argument("--session-dir", default=None, help="Saved session directory containing summary.json or telemetry.csv.")
     p_kev.add_argument("--state-text", default=None, help="Direct plain-text state block to evaluate.")
@@ -117,10 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_df.add_argument("--image", required=True, help="Path to an input image file.")
     p_df.add_argument("--backend", default="auto", choices=["auto", "mediapipe", "yunet", "retinaface", "bbox"])
     p_df.add_argument("--model-path", default="models/face_landmarker.task")
+    p_df.add_argument("--age-gender", action="store_true")
+    p_df.add_argument("--embedding", action="store_true")
     p_df.add_argument("--no-age-gender", action="store_true")
     p_df.add_argument("--no-antispoof", action="store_true")
     p_df.add_argument("--no-embedding", action="store_true")
-    p_df.add_argument("--profile-db", default="data/subject_profiles.json")
+    p_df.add_argument("--profile-db", default="data/subject_profiles.dpapi")
     p_df.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
 
     return parser
@@ -130,7 +142,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.command in {"extract-session", "pretrain-ssl", "train-fusion", "synth-demo"}:
+        from importlib.util import find_spec
+        if find_spec("torch") is None:
+            parser.error("Install training dependencies with pip install -e .[training]")
+    if args.command == "desktop":
+        from nonchalant_affect.apps.desktop import main as desktop
+        return desktop()
+    if args.command == "validate":
+        from nonchalant_affect.apps.validation import validate
+        print(json.dumps(validate(args.telemetry, args.reference), indent=2, allow_nan=False))
+        return 0
+    if args.command == "benchmark":
+        from nonchalant_affect.apps.benchmark import benchmark
+        print(json.dumps(benchmark(args.seconds, args.preset, args.video, args.reference), indent=2, allow_nan=False))
+        return 0
     if args.command == "monitor":
+        from nonchalant_affect.apps.live_monitor import run_live_monitor
+
         use_all = bool(args.all)
         default_ckpt = Path("models/multimodal_fusion.pt")
         fusion_ckpt = args.fusion_ckpt or (str(default_ckpt) if (use_all and default_ckpt.exists()) else None)
@@ -144,42 +173,47 @@ def main(argv: Sequence[str] | None = None) -> int:
             export_jsonl=args.export_jsonl,
             headless=args.headless,
             magnify=bool(args.magnify or use_all),
-            enable_audio=not args.no_audio,
+            preset=args.preset,
+            enable_audio=args.audio and not args.no_audio,
             audio_device=audio_dev,
-            save_session=not args.no_save_session,
+            save_session=bool(args.save_session or args.session_dir) and not args.no_save_session,
             session_dir=args.session_dir,
             fusion_ckpt=fusion_ckpt,
             lock_exposure=bool(args.lock_exposure or use_all),
-            kev_enabled=bool(args.kev or use_all),
+            kev_enabled=args.kev,
             kev_url=args.kev_url,
             kev_model=args.kev_model,
             kev_api_key=args.kev_api_key,
             kev_interval_s=args.kev_interval,
-            deepface_enabled=not args.no_deepface,
-            deepface_age_gender=not args.no_age_gender,
+            deepface_enabled=bool(args.deepface or args.age_gender or args.profiles or args.profile_name) and not args.no_deepface,
+            deepface_age_gender=args.age_gender and not args.no_age_gender,
             deepface_antispoof=not args.no_antispoof,
-            deepface_recognition=not args.no_profiles,
+            deepface_recognition=bool(args.profiles or args.profile_name) and not args.no_profiles,
             deepface_device=args.deepface_device,
             profile_db_path=args.profile_db,
             profile_name=args.profile_name,
-            auto_load_profile=not args.no_profiles,
+            auto_load_profile=bool(args.profiles or args.profile_name) and not args.no_profiles,
         )
         return 0
 
     if args.command == "collect":
+        from nonchalant_affect.apps.collect_session import run_guided_collection
+
         audio_dev = int(args.audio_device) if (args.audio_device and str(args.audio_device).isdigit()) else args.audio_device
         out = run_guided_collection(
             subject_id=args.subject_id,
             output_dir=args.output_dir,
             camera_index=args.camera,
             target_fps=args.fps,
-            record_audio=not args.no_audio,
+            record_audio=args.audio and not args.no_audio,
             audio_device=audio_dev,
         )
         print(f"Saved collected session to: {out}")
         return 0
 
     if args.command == "extract-session":
+        from nonchalant_affect.apps.collect_session import export_session_to_training_windows
+
         manifest = export_session_to_training_windows(
             session_dir=args.session_dir,
             output_dir=args.output_dir,
@@ -190,6 +224,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "pretrain-ssl":
+        from nonchalant_affect.training.ssl_pretrain import pretrain_ssl
+
         summary = pretrain_ssl(
             manifest_path=args.manifest,
             checkpoint_out=args.out,
@@ -201,6 +237,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "train-fusion":
+        from nonchalant_affect.training.multimodal_model import train_multimodal
+
         summary = train_multimodal(
             manifest_path=args.manifest,
             checkpoint_out=args.out,
@@ -213,6 +251,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "synth-demo":
+        from nonchalant_affect.training.datasets import generate_synthetic_multimodal_dataset
+        from nonchalant_affect.training.multimodal_model import train_multimodal
+        from nonchalant_affect.training.ssl_pretrain import pretrain_ssl
+
         work = Path(args.work_dir)
         unl_man, lbl_man = generate_synthetic_multimodal_dataset(work / "dataset")
         ssl_sum = pretrain_ssl(
@@ -231,11 +273,54 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "summarize-session":
+        from nonchalant_affect.apps.session_archive import format_summary_text
+        from nonchalant_affect.apps.session_archive import summarize_saved_session
+
         summary = summarize_saved_session(args.session_dir)
         print(format_summary_text(summary))
         return 0
 
+    if args.command == "compare-sessions":
+        from nonchalant_affect.apps.session_archive import compare_sessions
+        from nonchalant_affect.apps.session_archive import format_comparison_text
+
+        cmp_res = compare_sessions(args.sessions)
+        if args.json:
+            print(json.dumps(cmp_res, indent=2))
+        else:
+            print(format_comparison_text(cmp_res))
+        return 0
+
+    if args.command == "profiles":
+        from nonchalant_affect.fusion.profiles import SubjectProfileStore
+
+        store = SubjectProfileStore(args.profile_db)
+        rows = [
+            {
+                "profile_id": p.profile_id,
+                "model_name": p.model_name,
+                "age_estimate": p.age_estimate,
+                "gender_label": p.gender_label,
+                "hr_bpm_mean": round(float(p.baseline.hr_bpm_mean), 2),
+                "rmssd_ms_mean": (
+                    round(float(p.baseline.rmssd_ms_mean), 2)
+                    if p.baseline.rmssd_ms_mean is not None
+                    else None
+                ),
+                "calibrated": p.baseline.calibrated,
+                "match_count": p.match_count,
+            }
+            for p in store.list_profiles()
+        ]
+        print(json.dumps(rows, indent=2))
+        return 0
+
     if args.command == "kev-decide":
+        from nonchalant_affect.apps.session_archive import summarize_saved_session
+        from nonchalant_affect.config import SystemOneConfig
+        from nonchalant_affect.decision.kev_client import KevDecisionClient
+        from nonchalant_affect.decision.kev_client import format_summary_state
+
         if args.state_text is not None:
             state_text = str(args.state_text)
         elif args.session_dir is not None:
@@ -279,6 +364,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if res.ok else 1
 
     if args.command == "analyze-face":
+        from nonchalant_affect.config import DeepFaceConfig
+        from nonchalant_affect.face.deepface_engine import DeepFaceAnalyzer
+        from nonchalant_affect.face.landmarker import FacialDetector
+        from nonchalant_affect.fusion.profiles import SubjectProfileStore
+
         import cv2
 
         img_bgr = cv2.imread(str(args.image))
@@ -292,9 +382,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         df_cfg = DeepFaceConfig(
             enabled=True,
-            enable_age_gender=not args.no_age_gender,
+            enable_age_gender=args.age_gender and not args.no_age_gender,
             enable_antispoof=not args.no_antispoof,
-            enable_recognition=not args.no_embedding,
+            enable_recognition=args.embedding and not args.no_embedding,
             profiles_path=str(args.profile_db),
             device=args.device,
         )

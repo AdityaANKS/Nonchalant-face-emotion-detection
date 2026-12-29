@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from nonchalant_affect.apps.performance import Governor
 import json
 import math
 from pathlib import Path
@@ -39,6 +40,7 @@ from nonchalant_affect.fusion.baseline import BaselineCalibrator, SubjectBaselin
 from nonchalant_affect.fusion.inference import AffectEstimate, MultimodalAffectFuser
 from nonchalant_affect.fusion.profiles import SubjectProfileStore
 from nonchalant_affect.rppg.hrv import HRVMetrics, extract_hrv_metrics
+from nonchalant_affect.rppg.kalman import KalmanHRState, ScalarKalmanHRTracker
 from nonchalant_affect.rppg.roi import ROISample, combine_weighted_roi_rgb, extract_facial_rois
 from nonchalant_affect.rppg.signal import PulseWaveResult, compute_pulse_wave
 
@@ -93,18 +95,33 @@ class AffectPipelineSession:
         self._speech_act: Deque[float] = deque()
         self._liveness_hist: Deque[Tuple[float, np.ndarray, float]] = deque()
 
+        self.hrv_interval_s = 5.0
+        self._last_hrv_t = -1e9
+        self._long_hrv = None
         self._last_rppg_eval_t: float = -1e9
         self._latest_pulse: Optional[PulseWaveResult] = None
         self._latest_hrv: Optional[HRVMetrics] = None
+        self._hr_kalman = ScalarKalmanHRTracker(
+            process_std_bpm=self.cfg.rppg.kalman_process_std_bpm,
+            meas_std_bpm=self.cfg.rppg.kalman_meas_std_bpm,
+            chi2_alpha=self.cfg.rppg.kalman_chi2_alpha,
+        )
+        self._latest_kalman: Optional[KalmanHRState] = None
         self._smoothed_hr_bpm: Optional[float] = None
         self._last_valid_hr_t: Optional[float] = None
         self._incoherent_streak: int = 0
 
     def recalibrate(self) -> None:
         """Restart neutral baseline calibration from the next incoming frame."""
+        self.tracker = SubtleFacialTracker(self.cfg.face)
+        self._trim_rppg_buffers(float("inf"))
+        self._last_hrv_t = self._last_rppg_eval_t = -1e9
+        self._latest_hrv = self._long_hrv = self._latest_pulse = None
         self.calibrator.reset()
         self.baseline = SubjectBaseline.uncalibrated()
         self.fuser.reset()
+        self._hr_kalman.reset()
+        self._latest_kalman = None
         self._smoothed_hr_bpm = None
         self._last_valid_hr_t = None
         self._incoherent_streak = 0
@@ -186,6 +203,14 @@ class AffectPipelineSession:
                 raise RuntimeError("No FacialDetector configured and no face_obs supplied.")
             face_obs = self.detector.detect(frame_rgb, timestamp_s)
 
+        if self._rppg_times and timestamp_s - self._rppg_times[-1] > 1.0:
+            # Do not interpolate through dropouts or recycle a previous pulse.
+            self._trim_rppg_buffers(float("inf"))
+            self._latest_hrv = self._long_hrv = self._latest_pulse = None
+            self._last_valid_hr_t = self._smoothed_hr_bpm = None
+            self._hr_kalman.reset()
+            self._last_hrv_t = self._last_rppg_eval_t = -1e9
+
         face_dyn = self.tracker.update(
             timestamp=timestamp_s,
             blendshapes=face_obs.blendshapes,
@@ -228,6 +253,7 @@ class AffectPipelineSession:
         )
         if (
             buf_duration >= self.cfg.rppg.min_seconds_for_hr
+            and self._rppg_times[-1] == timestamp_s
             and (timestamp_s - self._last_rppg_eval_t) >= self.rppg_eval_interval_s
         ):
             prev_eval_t = self._last_rppg_eval_t
@@ -252,28 +278,35 @@ class AffectPipelineSession:
                 bg_rgb_seq=bg_seq,
             )
 
-            if buf_duration >= self.cfg.rppg.min_seconds_for_hrv:
-                hrv_times, hrv_rgb, _, _, _ = self._compute_combined_rgb(0)
-                hrv_pulse = compute_pulse_wave(hrv_times, hrv_rgb, config=self.cfg.rppg)
-                self._latest_hrv = extract_hrv_metrics(
-                    hrv_pulse.waveform,
-                    hrv_pulse.sample_rate_hz,
-                    self._latest_pulse.bpm_fft,
-                    self._latest_pulse.snr_db,
-                    min_snr_db=self.cfg.rppg.min_snr_db,
-                    min_hrv_snr_db=self.cfg.rppg.min_hrv_snr_db,
-                    min_duration_for_hrv_s=self.cfg.rppg.min_seconds_for_hrv,
-                )
-            else:
-                self._latest_hrv = extract_hrv_metrics(
-                    self._latest_pulse.waveform,
-                    self._latest_pulse.sample_rate_hz,
-                    self._latest_pulse.bpm_fft,
-                    self._latest_pulse.snr_db,
-                    min_snr_db=self.cfg.rppg.min_snr_db,
-                    min_hrv_snr_db=self.cfg.rppg.min_hrv_snr_db,
-                    min_duration_for_hrv_s=self.cfg.rppg.min_seconds_for_hrv,
-                )
+            # Short-window measurements drive Kalman updates, never the cached long pulse.
+            pulse = self._latest_pulse
+            cfg = self.cfg.rppg
+            short = extract_hrv_metrics(
+                pulse.waveform, pulse.sample_rate_hz, pulse.bpm_fft, pulse.snr_db,
+                min_snr_db=cfg.min_snr_db, min_hrv_snr_db=cfg.min_hrv_snr_db,
+                min_duration_for_hrv_s=float("inf"),
+            )
+            if not pulse.liveness_ok or not short.is_valid:
+                self._long_hrv = None
+            elif buf_duration >= cfg.min_seconds_for_hrv and timestamp_s - self._last_hrv_t >= self.hrv_interval_s:
+                self._last_hrv_t = timestamp_s
+                long = pulse
+                if hr_start_idx:
+                    times, rgb, forehead, cheek, bg = self._compute_combined_rgb()
+                    long = compute_pulse_wave(
+                        times, rgb, config=cfg, forehead_rgb_seq=forehead,
+                        cheek_rgb_seq=cheek, bg_rgb_seq=bg,
+                    )
+                self._long_hrv = extract_hrv_metrics(
+                    long.waveform, long.sample_rate_hz, long.bpm_fft, long.snr_db,
+                    min_snr_db=cfg.min_snr_db, min_hrv_snr_db=cfg.min_hrv_snr_db,
+                    min_duration_for_hrv_s=cfg.min_seconds_for_hrv,
+                ) if long.liveness_ok else None
+            cached = self._long_hrv
+            if cached and cached.is_valid and timestamp_s - self._last_hrv_t <= self.hrv_interval_s:
+                short = replace(short, rmssd_ms=cached.rmssd_ms, sdnn_ms=cached.sdnn_ms,
+                                pnn50=cached.pnn50, lf_hf_ratio=cached.lf_hf_ratio)
+            self._latest_hrv = short
 
             if not self._latest_pulse.liveness_ok:
                 self._latest_hrv.is_valid = False
@@ -284,7 +317,7 @@ class AffectPipelineSession:
             else:
                 self._incoherent_streak = 0
 
-            # Physiological HR slew-rate clamping (stops 56 -> 120 BPM noise spikes)
+            # Scalar Kalman HR tracking with chi-squared innovation gating (Section 6.3)
             if self._latest_hrv is not None and self._latest_hrv.is_valid and self._latest_pulse.liveness_ok:
                 live_bpm = (
                     self._latest_hrv.bpm_ibi
@@ -292,18 +325,16 @@ class AffectPipelineSession:
                     else self._latest_hrv.bpm_fft
                 )
                 if live_bpm is not None and 42.0 <= live_bpm <= 165.0:
-                    if self._smoothed_hr_bpm is None:
-                        self._smoothed_hr_bpm = float(live_bpm)
-                    else:
-                        dt_eval = max(0.25, timestamp_s - prev_eval_t) if prev_eval_t > -1e6 else 0.5
-                        high_snr = self._latest_hrv.snr_db >= 2.5
-                        slew_rate = self.cfg.rppg.max_hr_slew_bpm_per_sec * (2.0 if high_snr else 0.75)
-                        max_slew = max(1.5, dt_eval * slew_rate)
-                        alpha = 0.55 if high_snr else 0.28
-                        diff = float(live_bpm) - self._smoothed_hr_bpm
-                        clamped_target = self._smoothed_hr_bpm + float(np.clip(diff, -max_slew, max_slew))
-                        self._smoothed_hr_bpm = alpha * clamped_target + (1.0 - alpha) * self._smoothed_hr_bpm
-                    self._last_valid_hr_t = timestamp_s
+                    dt_eval = max(0.25, timestamp_s - prev_eval_t) if prev_eval_t > -1e6 else self.rppg_eval_interval_s
+                    kf_state = self._hr_kalman.update(
+                        live_bpm,
+                        dt_s=dt_eval,
+                        snr_db=self._latest_hrv.snr_db,
+                    )
+                    self._latest_kalman = kf_state
+                    self._smoothed_hr_bpm = kf_state.bpm
+                    if kf_state.accepted:
+                        self._last_valid_hr_t = timestamp_s
 
         # Only suppress rPPG updates on genuine strong common-mode screen/lamp flicker; never block facial state
         flicker_blocked = bool(
@@ -359,17 +390,7 @@ class AffectPipelineSession:
             ),
         )
 
-        if (
-            self.baseline.calibrated
-            and estimate.state_label == "Calm / Baseline Neutral"
-            and face_dyn.head_motion < 0.015
-        ):
-            self.baseline.adapt_calm(
-                face_dyn.au_vector,
-                estimate.hr_bpm,
-                alpha=self.cfg.calibration.online_drift_alpha,
-            )
-
+        # Resting baseline changes require a user-confirmed sample (desktop).
         return FrameStepOutput(
             timestamp=timestamp_s,
             face_obs=face_obs,
@@ -391,6 +412,7 @@ def draw_hud_overlay(
     mic_label: str | None = None,
     gpu_note: str | None = None,
     kev_result: KevDecisionResult | None = None,
+    fps_est: float | None = None,
 ) -> np.ndarray:
     """Render ROI outlines, rPPG pulse trace, vocal acoustics, AU deltas, and affect HUD."""
     canvas = frame_bgr.copy()
@@ -438,7 +460,14 @@ def draw_hud_overlay(
     y += 21
     rmssd_str = f"{est.rmssd_ms:.1f} ms" if est.rmssd_ms is not None else "--"
     snr_str = f"{step.hrv.snr_db:.1f} dB" if step.hrv is not None else "--"
-    cv2.putText(canvas, f"HRV RMSSD: {rmssd_str} | SNR: {snr_str}", (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (200, 210, 220), 1)
+    if step.pulse is not None:
+        sqi_val = step.pulse.sqi
+        sqi_tag = "Good" if sqi_val >= 0.55 else ("Fair" if sqi_val >= 0.35 else "Low")
+        sqi_str = f"{sqi_val:.2f}({sqi_tag})"
+    else:
+        sqi_str = "--"
+    fps_part = f" | {fps_est:.0f}fps" if fps_est is not None and fps_est > 0 else ""
+    cv2.putText(canvas, f"RMSSD: {rmssd_str} | SNR: {snr_str} | SQI: {sqi_str}{fps_part}", (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (200, 210, 220), 1)
 
     y += 21
     if step.vocal is not None:
@@ -782,9 +811,9 @@ def run_live_monitor(
     export_jsonl: str | Path | None = None,
     headless: bool = False,
     magnify: bool = False,
-    enable_audio: bool = True,
+    enable_audio: bool = False,
     audio_device: int | str | None = None,
-    save_session: bool = True,
+    save_session: bool = False,
     session_dir: str | Path | None = None,
     fusion_ckpt: str | Path | None = None,
     lock_exposure: bool = False,
@@ -793,17 +822,18 @@ def run_live_monitor(
     kev_model: str = "kev-latest",
     kev_api_key: str = "local",
     kev_interval_s: float = 3.0,
-    deepface_enabled: bool = True,
-    deepface_age_gender: bool = True,
+    deepface_enabled: bool = False,
+    deepface_age_gender: bool = False,
     deepface_antispoof: bool = True,
-    deepface_recognition: bool = True,
+    deepface_recognition: bool = False,
     deepface_device: str = "auto",
-    profile_db_path: str | Path = "data/subject_profiles.json",
+    profile_db_path: str | Path = "data/subject_profiles.dpapi",
     profile_name: str | None = None,
-    auto_load_profile: bool = True,
+    auto_load_profile: bool = False,
+    preset: str = "auto",
 ) -> None:
     """Launch live webcam/video monitor with zero-photo archiving, DeepFace, & optional GPU fusion."""
-    from nonchalant_affect.apps.session_archive import SessionArchiver, format_summary_text
+    governor = Governor(preset)
 
     cfg = PipelineConfig()
     cfg.calibration.duration_seconds = float(calibration_seconds)
@@ -815,6 +845,8 @@ def run_live_monitor(
         raise RuntimeError(f"Could not open video source: {source}")
 
     is_file = not isinstance(cap_src, int)
+    if not is_file:
+        governor.configure(cap)
     if lock_exposure and not is_file:
         # Attempt disabling camera auto-exposure flicker (driver-dependent on Windows)
         cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
@@ -827,6 +859,7 @@ def run_live_monitor(
 
     archiver: Optional[SessionArchiver] = None
     if save_session:
+        from nonchalant_affect.apps.session_archive import SessionArchiver, format_summary_text
         sdir = Path(session_dir) if session_dir else (Path("data/live_sessions") / f"session_{time.strftime('%Y%m%d_%H%M%S')}")
         archiver = SessionArchiver(sdir)
 
@@ -837,6 +870,8 @@ def run_live_monitor(
     vis_ring: Deque[np.ndarray] = deque(maxlen=64)
     phys_ring: Deque[np.ndarray] = deque(maxlen=64)
     audio_ring: Deque[np.ndarray] = deque(maxlen=64)
+    gpu_cached_kv = None
+    gpu_last_ctx_sig = None
     gpu_note: Optional[str] = None
     if fusion_ckpt is not None and Path(fusion_ckpt).exists():
         import torch
@@ -854,6 +889,8 @@ def run_live_monitor(
     t0 = time.monotonic()
     file_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     frame_idx = 0
+    fps_ema: Optional[float] = None
+    prev_loop_t = time.perf_counter()
 
     mic: Optional[MicrophoneStreamer] = None
     if enable_audio and not is_file:
@@ -920,7 +957,9 @@ def run_live_monitor(
                 ts = (frame_idx / float(file_fps)) if is_file else (time.monotonic() - t0)
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
 
-                if mic is not None and (ts - last_vocal_eval_t) >= 0.12:
+                start_step = time.perf_counter()
+                governor.apply(session)
+                if mic is not None and (ts - last_vocal_eval_t) >= governor.budget.voice_s:
                     last_vocal_eval_t = ts
                     latest_vocal = mic.analyze_latest(
                         timestamp_s=ts,
@@ -948,6 +987,7 @@ def run_live_monitor(
                             profile_loaded = True
 
                 step = session.step_frame(frame_rgb, ts, vocal=latest_vocal, deepface=latest_df)
+                governor.observe(time.perf_counter() - start_step, ts)
                 latest_lip_motion = step.face_dynamics.lip_motion
                 latest_face_visible = step.face_obs.detected and not step.roi.occluded
 
@@ -960,6 +1000,7 @@ def run_live_monitor(
                     )
                     if (
                         session.baseline.calibrated
+                        and profile_name
                         and not profile_saved
                         and latest_df is not None
                         and latest_df.embedding is not None
@@ -1008,9 +1049,16 @@ def run_live_monitor(
 
                         with torch.no_grad():
                             vt = torch.from_numpy(np.stack(vis_ring, axis=0)).unsqueeze(0).to(gpu_device)
-                            pt = torch.from_numpy(np.stack(list(phys_ring)[-32:], axis=0)).unsqueeze(0).to(gpu_device)
-                            at = torch.from_numpy(np.stack(list(audio_ring)[-32:], axis=0)).unsqueeze(0).to(gpu_device)
-                            out_nn = gpu_model(vt, pt, at)
+                            ctx_sig = (
+                                float(step.pulse.timestamps[-1]) if (step.pulse is not None and len(step.pulse.timestamps) > 0) else None,
+                                float(step.vocal.timestamp) if step.vocal is not None else None,
+                            )
+                            if gpu_cached_kv is None or ctx_sig != gpu_last_ctx_sig:
+                                pt = torch.from_numpy(np.stack(list(phys_ring)[-32:], axis=0)).unsqueeze(0).to(gpu_device)
+                                at = torch.from_numpy(np.stack(list(audio_ring)[-32:], axis=0)).unsqueeze(0).to(gpu_device)
+                                gpu_cached_kv = gpu_model.encode_context_kv(pt, at)
+                                gpu_last_ctx_sig = ctx_sig
+                            out_nn = gpu_model.forward_with_cached_kv(vt, gpu_cached_kv)
                             st_idx = int(out_nn["state_logits"].argmax(dim=-1).item())
                             st_txt = gpu_state_labels[st_idx] if gpu_state_labels else str(st_idx)
                             gpu_note = (
@@ -1044,6 +1092,9 @@ def run_live_monitor(
                                 "rmssd_ms": est.rmssd_ms,
                                 "top_au_zscores": est.top_au_zscores,
                                 "state_probabilities": est.state_probabilities,
+                                "hmm_state_probabilities": est.hmm_state_probabilities,
+                                "predictive_entropy": est.predictive_entropy,
+                                "rppg_sqi": round(float(step.pulse.sqi), 4) if step.pulse is not None else None,
                                 "age_estimate": est.age_estimate,
                                 "gender": est.gender_label,
                                 "antispoof_is_real": est.antispoof_is_real,
@@ -1065,6 +1116,12 @@ def run_live_monitor(
                         + "\n"
                     )
 
+                now_loop_t = time.perf_counter()
+                dt_loop = max(1e-4, now_loop_t - prev_loop_t)
+                prev_loop_t = now_loop_t
+                inst_fps = 1.0 / dt_loop
+                fps_ema = inst_fps if fps_ema is None else (0.9 * fps_ema + 0.1 * inst_fps)
+
                 manual_marker = False
                 if not headless:
                     hud = draw_hud_overlay(
@@ -1073,6 +1130,7 @@ def run_live_monitor(
                         mic_label=(mic.device_name if mic is not None else None),
                         gpu_note=gpu_note,
                         kev_result=latest_kev,
+                        fps_est=fps_ema,
                     )
                     if magnifier is not None:
                         mag_rgb = magnifier.process_frame(frame_rgb)
@@ -1102,8 +1160,18 @@ def run_live_monitor(
         if deepface_worker is not None:
             latest_df = deepface_worker.latest() or latest_df
             deepface_worker.stop()
+        if kev_worker is not None:
+            kev_worker.stop()
+        if mic is not None:
+            mic.stop()
+        cap.release()
+        if log_fh is not None:
+            log_fh.close()
+        if not headless:
+            cv2.destroyAllWindows()
         if (
-            profile_store is not None
+            profile_name and not profile_saved
+            and profile_store is not None
             and latest_session is not None
             and latest_session.baseline.calibrated
             and latest_df is not None
@@ -1118,15 +1186,6 @@ def run_live_monitor(
                 gender_label=latest_df.gender,
                 threshold=df_cfg.recognition_threshold,
             )
-        if kev_worker is not None:
-            kev_worker.stop()
-        if mic is not None:
-            mic.stop()
-        cap.release()
-        if log_fh is not None:
-            log_fh.close()
-        if not headless:
-            cv2.destroyAllWindows()
         if archiver is not None and latest_session is not None:
             summary = archiver.finalize(latest_session.baseline)
             print(format_summary_text(summary))

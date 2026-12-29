@@ -50,8 +50,10 @@ def _step_to_flat_record(
         "rmssd_ms": round(float(est.rmssd_ms), 3) if est.rmssd_ms is not None else None,
         "hrv_ratio": round(float(est.hrv_ratio), 4) if est.hrv_ratio is not None else None,
         "rppg_snr_db": round(float(step.hrv.snr_db), 3) if step.hrv is not None else None,
+        "rppg_sqi": round(float(step.pulse.sqi), 4) if step.pulse is not None else None,
         "rppg_method": step.pulse.method_used if step.pulse is not None else None,
         "rppg_stale": bool(est.rppg_stale),
+        "predictive_entropy": round(float(est.predictive_entropy), 4),
         "blink_rate_per_min": round(float(step.face_dynamics.blink_rate_per_min), 2),
         "asymmetry_index": round(float(step.face_dynamics.asymmetry_index), 4),
         "gaze_aversion_score": round(float(step.face_dynamics.gaze_aversion_score), 4),
@@ -71,6 +73,11 @@ def _step_to_flat_record(
         "spectral_tilt_db": (
             round(float(step.vocal.spectral_tilt_db), 3)
             if (step.vocal and step.vocal.spectral_tilt_db is not None)
+            else None
+        ),
+        "h1_h2_db": (
+            round(float(step.vocal.h1_h2_db), 3)
+            if (step.vocal and step.vocal.h1_h2_db is not None)
             else None
         ),
         "mfcc_delta_norm": (
@@ -279,22 +286,40 @@ def build_deterministic_summary(
     duration_s = float(max(0.0, t_vals[-1] - t_vals[0])) if len(t_vals) >= 2 else 0.0
     dt_med = float(np.median(np.diff(t_vals))) if len(t_vals) >= 2 else 0.20
 
-    hr_valid = tel_df["hr_bpm"].dropna().astype(float)
-    rmssd_valid = tel_df["rmssd_ms"].dropna().astype(float)
-    snr_valid = tel_df["rppg_snr_db"].dropna().astype(float)
+    # Evaluate affective & physiological states over post-calibration frames once baseline is learned
+    if "calibrated" in tel_df.columns:
+        cal_mask = tel_df["calibrated"].astype(bool)
+        cal_df = tel_df[cal_mask]
+    else:
+        cal_df = pd.DataFrame()
+    if len(cal_df) >= 3:
+        eval_df = cal_df
+        summary_scope = "post_calibration"
+        cal_t = cal_df["timestamp_s"].astype(float).to_numpy()
+        cal_duration_s = float(max(0.0, cal_t[-1] - cal_t[0])) if len(cal_t) >= 2 else 0.0
+    else:
+        eval_df = tel_df
+        summary_scope = "all_frames"
+        cal_duration_s = 0.0
+
+    hr_valid = eval_df["hr_bpm"].dropna().astype(float)
+    rmssd_valid = eval_df["rmssd_ms"].dropna().astype(float)
+    snr_valid = eval_df["rppg_snr_db"].dropna().astype(float)
+    sqi_valid = eval_df["rppg_sqi"].dropna().astype(float) if "rppg_sqi" in eval_df.columns else pd.Series(dtype=float)
 
     phys_stats: Dict[str, Any] = {
-        "valid_hr_fraction": round(float(len(hr_valid) / max(1, len(tel_df))), 4),
+        "valid_hr_fraction": round(float(len(hr_valid) / max(1, len(eval_df))), 4),
         "hr_min_bpm": round(float(hr_valid.min()), 2) if len(hr_valid) else None,
         "hr_median_bpm": round(float(hr_valid.median()), 2) if len(hr_valid) else None,
         "hr_mean_bpm": round(float(hr_valid.mean()), 2) if len(hr_valid) else None,
         "hr_max_bpm": round(float(hr_valid.max()), 2) if len(hr_valid) else None,
         "rmssd_median_ms": round(float(rmssd_valid.median()), 2) if len(rmssd_valid) else None,
         "rppg_snr_median_db": round(float(snr_valid.median()), 2) if len(snr_valid) else None,
+        "rppg_sqi_median": round(float(sqi_valid.median()), 3) if len(sqi_valid) else None,
     }
 
-    src_counts = tel_df["audio_source_label"].value_counts(normalize=True).to_dict()
-    self_speech_df = tel_df[tel_df["audio_source_label"] == "self_speech"]
+    src_counts = eval_df["audio_source_label"].value_counts(normalize=True).to_dict()
+    self_speech_df = eval_df[eval_df["audio_source_label"] == "self_speech"]
     pitch_valid = self_speech_df["pitch_hz"].dropna().astype(float) if not self_speech_df.empty else pd.Series(dtype=float)
     jitter_valid = self_speech_df["jitter_pct"].dropna().astype(float) if not self_speech_df.empty else pd.Series(dtype=float)
 
@@ -304,15 +329,15 @@ def build_deterministic_summary(
         "silent_fraction": round(float(src_counts.get("silent", 0.0)), 4),
         "pitch_median_hz": round(float(pitch_valid.median()), 2) if len(pitch_valid) else None,
         "jitter_median_pct": round(float(jitter_valid.median()), 3) if len(jitter_valid) else None,
-        "max_vocal_tension": round(float(tel_df["vocal_tension_score"].max()), 3),
+        "max_vocal_tension": round(float(eval_df["vocal_tension_score"].max()), 3),
     }
 
-    state_counts = tel_df["state_label"].value_counts()
+    state_counts = eval_df["state_label"].value_counts()
     state_breakdown = [
         {
             "state_label": str(label),
             "samples": int(cnt),
-            "percent": round(100.0 * float(cnt) / len(tel_df), 2),
+            "percent": round(100.0 * float(cnt) / len(eval_df), 2),
             "approx_seconds": round(float(cnt) * dt_med, 2),
         }
         for label, cnt in state_counts.items()
@@ -323,15 +348,15 @@ def build_deterministic_summary(
         if au_name == "AU45":
             continue
         col_z = f"{au_name}_z"
-        if col_z in tel_df.columns:
-            idx_max = int(tel_df[col_z].astype(float).idxmax())
-            max_z = float(tel_df.loc[idx_max, col_z])
+        if col_z in eval_df.columns:
+            idx_max = int(eval_df[col_z].astype(float).idxmax())
+            max_z = float(eval_df.loc[idx_max, col_z])
             if max_z >= 1.2:
                 peak_aus.append(
                     {
                         "au": au_name,
                         "peak_z_sd": round(max_z, 2),
-                        "timestamp_s": round(float(tel_df.loc[idx_max, "timestamp_s"]), 2),
+                        "timestamp_s": round(float(eval_df.loc[idx_max, "timestamp_s"]), 2),
                     }
                 )
     peak_aus.sort(key=lambda d: d["peak_z_sd"], reverse=True)
@@ -380,15 +405,28 @@ def build_deterministic_summary(
 
     return {
         "session_dir": str(session_dir or ""),
+        "summary_scope": summary_scope,
         "total_logged_samples": int(len(tel_df)),
+        "calibrated_samples": int(len(cal_df)),
         "duration_s": round(duration_s, 2),
-        "face_detected_percent": round(100.0 * float(tel_df["face_detected"].mean()), 2),
-        "occluded_percent": round(100.0 * float(tel_df["occluded"].mean()), 2),
+        "calibrated_duration_s": round(cal_duration_s, 2),
+        "face_detected_percent": round(100.0 * float(eval_df["face_detected"].mean()), 2),
+        "occluded_percent": round(100.0 * float(eval_df["occluded"].mean()), 2),
         "spoof_suspected_percent": spoof_pct,
-        "mean_arousal": round(float(tel_df["arousal_score"].mean()), 3),
-        "max_arousal": round(float(tel_df["arousal_score"].max()), 3),
-        "mean_suppression": round(float(tel_df["suppression_mismatch_index"].mean()), 3),
-        "max_suppression": round(float(tel_df["suppression_mismatch_index"].max()), 3),
+        "mean_arousal": round(float(eval_df["arousal_score"].mean()), 3),
+        "max_arousal": round(float(eval_df["arousal_score"].max()), 3),
+        "mean_suppression": round(float(eval_df["suppression_mismatch_index"].mean()), 3),
+        "max_suppression": round(float(eval_df["suppression_mismatch_index"].max()), 3),
+        "mean_cognitive_load": (
+            round(float(eval_df["cognitive_load_score"].mean()), 3)
+            if "cognitive_load_score" in eval_df.columns
+            else 0.0
+        ),
+        "mean_sleepiness": (
+            round(float(eval_df["sleepiness_score"].mean()), 3)
+            if "sleepiness_score" in eval_df.columns
+            else 0.0
+        ),
         "baseline": base_info,
         "demographics": demog_stats,
         "physiology": phys_stats,
@@ -404,7 +442,10 @@ def format_summary_text(summary: Dict[str, Any]) -> str:
     lines: List[str] = []
     lines.append("=== NONCHALANT AFFECT SESSION SUMMARY (DETERMINISTIC, NO PHOTOS) ===")
     lines.append(f"Session Dir     : {summary.get('session_dir', '')}")
-    lines.append(f"Duration        : {summary.get('duration_s', 0.0):.2f} s ({summary.get('total_logged_samples', 0)} logged samples)")
+    lines.append(
+        f"Duration        : {summary.get('duration_s', 0.0):.2f} s ({summary.get('total_logged_samples', 0)} logged samples, "
+        f"scope={summary.get('summary_scope', 'all_frames')})"
+    )
     lines.append(
         f"Face Visible    : {summary.get('face_detected_percent', 0.0):.1f}% | Occluded: {summary.get('occluded_percent', 0.0):.1f}% | "
         f"Spoof/Static: {summary.get('spoof_suspected_percent', 0.0):.1f}%"
@@ -426,7 +467,7 @@ def format_summary_text(summary: Dict[str, Any]) -> str:
     p = summary.get("physiology", {})
     lines.append(
         f"Pulse (rPPG)    : min={p.get('hr_min_bpm')} | median={p.get('hr_median_bpm')} | max={p.get('hr_max_bpm')} BPM | "
-        f"RMSSD med={p.get('rmssd_median_ms')} ms | SNR med={p.get('rppg_snr_median_db')} dB"
+        f"RMSSD med={p.get('rmssd_median_ms')} ms | SNR med={p.get('rppg_snr_median_db')} dB | SQI med={p.get('rppg_sqi_median')}"
     )
 
     v = summary.get("vocal", {})
@@ -471,3 +512,68 @@ def summarize_saved_session(session_dir: str | Path) -> Dict[str, Any]:
     (sdir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     (sdir / "summary.txt").write_text(format_summary_text(summary), encoding="utf-8")
     return summary
+
+
+def compare_sessions(session_dirs: List[str | Path]) -> Dict[str, Any]:
+    """Compare biometric and affective trends across two or more saved sessions."""
+    if len(session_dirs) < 2:
+        raise ValueError("compare_sessions requires at least 2 session directories.")
+
+    rows: List[Dict[str, Any]] = []
+    for sd in session_dirs:
+        sdir = Path(sd)
+        sum_path = sdir / "summary.json"
+        if sum_path.exists():
+            s = json.loads(sum_path.read_text(encoding="utf-8"))
+        else:
+            s = summarize_saved_session(sdir)
+        p = s.get("physiology", {})
+        top_st = (s.get("state_breakdown") or [{}])[0]
+        rows.append(
+            {
+                "session": sdir.name,
+                "duration_s": s.get("duration_s", 0.0),
+                "hr_median_bpm": p.get("hr_median_bpm"),
+                "rmssd_median_ms": p.get("rmssd_median_ms"),
+                "rppg_snr_median_db": p.get("rppg_snr_median_db"),
+                "mean_arousal": s.get("mean_arousal", 0.0),
+                "mean_suppression": s.get("mean_suppression", 0.0),
+                "mean_cognitive_load": s.get("mean_cognitive_load", 0.0),
+                "mean_sleepiness": s.get("mean_sleepiness", 0.0),
+                "dominant_state": top_st.get("state_label", "--"),
+                "dominant_percent": top_st.get("percent", 0.0),
+            }
+        )
+
+    first, last = rows[0], rows[-1]
+    deltas: Dict[str, Optional[float]] = {
+        "arousal_delta": round(float(last["mean_arousal"]) - float(first["mean_arousal"]), 3),
+        "suppression_delta": round(float(last["mean_suppression"]) - float(first["mean_suppression"]), 3),
+        "hr_median_delta_bpm": (
+            round(float(last["hr_median_bpm"]) - float(first["hr_median_bpm"]), 2)
+            if (first["hr_median_bpm"] is not None and last["hr_median_bpm"] is not None)
+            else None
+        ),
+        "rmssd_delta_ms": (
+            round(float(last["rmssd_median_ms"]) - float(first["rmssd_median_ms"]), 2)
+            if (first["rmssd_median_ms"] is not None and last["rmssd_median_ms"] is not None)
+            else None
+        ),
+    }
+    return {"sessions": rows, "first_to_last_deltas": deltas}
+
+
+def format_comparison_text(comparison: Dict[str, Any]) -> str:
+    """Render multi-session comparison dictionary as a compact readable report."""
+    lines = ["=== MULTI-SESSION AFFECT & rPPG COMPARISON ==="]
+    for r in comparison.get("sessions", []):
+        lines.append(
+            f"- {r['session']} ({r['duration_s']}s): HR={r['hr_median_bpm']} BPM | RMSSD={r['rmssd_median_ms']} ms | "
+            f"Ar={r['mean_arousal']} | Sup={r['mean_suppression']} | Top={r['dominant_state']} ({r['dominant_percent']}%)"
+        )
+    d = comparison.get("first_to_last_deltas", {})
+    lines.append(
+        f"Trend (first -> last): HR delta={d.get('hr_median_delta_bpm')} BPM | RMSSD delta={d.get('rmssd_delta_ms')} ms | "
+        f"Arousal delta={d.get('arousal_delta'):+.3f} | Suppression delta={d.get('suppression_delta'):+.3f}"
+    )
+    return "\n".join(lines) + "\n"

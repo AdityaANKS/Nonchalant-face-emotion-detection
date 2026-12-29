@@ -143,3 +143,15 @@ def test_rppg_liveness_rejects_flat_photo_and_common_mode_screen_flicker() -> No
     )
     assert not res_inc.liveness_ok
     assert res_inc.liveness_reason == "incoherent_roi_signals"
+
+
+def test_hrv_parabolic_peak_refinement_reduces_30hz_quantization_rmssd() -> None:
+    fs = 30.0
+    t = np.arange(int(18.0 * fs)) / fs
+    # Constant 70 BPM (period 25.714 samples at 30 Hz): without parabolic refinement,
+    # integer sample diffs alternate [25, 26, 26] creating ~16ms artificial RMSSD!
+    wave = np.sin(2.0 * np.pi * (70.0 / 60.0) * t)
+    hrv = extract_hrv_metrics(wave, fs=fs, bpm_fft=70.0, snr_db=10.0)
+    assert hrv.is_valid
+    assert hrv.bpm_ibi is not None and abs(hrv.bpm_ibi - 70.0) < 0.3
+    assert hrv.rmssd_ms is not None and hrv.rmssd_ms < 4.0

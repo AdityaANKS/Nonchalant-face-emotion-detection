@@ -14,7 +14,6 @@ import pandas as pd
 
 from nonchalant_affect.apps.live_monitor import extract_video_to_feature_arrays
 from nonchalant_affect.audio.capture import MicrophoneStreamer
-from nonchalant_affect.training.datasets import SequenceRecord, save_manifest
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +110,7 @@ def run_guided_collection(
     camera_index: int = 0,
     target_fps: float = 30.0,
     phases: Sequence[ProtocolPhase] = DEFAULT_PROTOCOL_PHASES,
-    record_audio: bool = True,
+    record_audio: bool = False,
     audio_device: int | str | None = None,
 ) -> Path:
     """Record a synchronized protocol video (+ optional audio.wav) with prompt markers."""
@@ -258,6 +257,8 @@ def export_session_to_training_windows(
     out = Path(output_dir)
     arr_dir = out / "arrays"
     arr_dir.mkdir(parents=True, exist_ok=True)
+    from nonchalant_affect.training.datasets import SequenceRecord, save_manifest
+
     records: List[SequenceRecord] = []
 
     for start in range(0, len(timestamps) - window_frames + 1, stride_frames):

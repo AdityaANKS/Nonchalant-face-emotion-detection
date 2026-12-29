@@ -86,7 +86,20 @@ def extract_hrv_metrics(
             is_valid=(bpm_fft is not None and snr_db >= min_snr_db),
         )
 
-    raw_ibi_ms = (np.diff(peaks) / fs) * 1000.0
+    # Sub-sample parabolic peak interpolation eliminates 30 Hz (33.3 ms) IBI quantization noise
+    refined_peaks = np.empty(len(peaks), dtype=np.float64)
+    for idx_p, p in enumerate(peaks):
+        if 0 < p < n - 1:
+            y0, y1, y2 = norm_wave[p - 1], norm_wave[p], norm_wave[p + 1]
+            denom = 2.0 * (y0 - 2.0 * y1 + y2)
+            if abs(denom) > 1e-12:
+                refined_peaks[idx_p] = float(p) + float(np.clip((y0 - y2) / denom, -0.5, 0.5))
+            else:
+                refined_peaks[idx_p] = float(p)
+        else:
+            refined_peaks[idx_p] = float(p)
+
+    raw_ibi_ms = (np.diff(refined_peaks) / fs) * 1000.0
     # Keep physiologically plausible IBIs (300–1500 ms => 40–200 BPM)
     plausible = raw_ibi_ms[(raw_ibi_ms >= 300.0) & (raw_ibi_ms <= 1500.0)]
 

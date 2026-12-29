@@ -1,0 +1,94 @@
+[
+  {
+    "source": "synthetic 72 bpm, no detector",
+    "preset": "eco",
+    "final_mode": "eco",
+    "frames": 1050,
+    "throughput_fps": 349.49438647275446,
+    "elapsed_s": 3.0043400999857113,
+    "step_ms_p50": 1.9940500060329214,
+    "step_ms_p95": 2.4775500103714863,
+    "cpu_core_equivalents": 1.0037561992446669,
+    "sampled_peak_rss_mib": 121.23046875,
+    "pulse_availability": 0.8571428571428571,
+    "comparison": {
+      "bpm": {
+        "reference_count": 35,
+        "matched": 30,
+        "coverage": 0.8571428571428571,
+        "mae": 0.12684006946105625,
+        "rmse": 0.1501474137362099,
+        "bias": -0.0454205823104464
+      }
+    }
+  },
+  {
+    "source": "synthetic 72 bpm, no detector",
+    "preset": "balanced",
+    "final_mode": "balanced",
+    "frames": 1050,
+    "throughput_fps": 221.18331599402933,
+    "elapsed_s": 4.74719350002124,
+    "step_ms_p50": 2.382099992246367,
+    "step_ms_p95": 22.112634986115154,
+    "cpu_core_equivalents": 1.0005911914015613,
+    "sampled_peak_rss_mib": 121.53125,
+    "pulse_availability": 0.8571428571428571,
+    "comparison": {
+      "bpm": {
+        "reference_count": 35,
+        "matched": 30,
+        "coverage": 0.8571428571428571,
+        "mae": 0.1042393861102075,
+        "rmse": 0.12816196763048754,
+        "bias": -0.051136456412222246
+      }
+    }
+  },
+  {
+    "source": "synthetic 72 bpm, no detector",
+    "preset": "research",
+    "final_mode": "research",
+    "frames": 1050,
+    "throughput_fps": 200.20713620997572,
+    "elapsed_s": 5.244568299996899,
+    "step_ms_p50": 3.1319500121753663,
+    "step_ms_p95": 20.27310499979648,
+    "cpu_core_equivalents": 0.992097862469076,
+    "sampled_peak_rss_mib": 121.8828125,
+    "pulse_availability": 0.8571428571428571,
+    "comparison": {
+      "bpm": {
+        "reference_count": 35,
+        "matched": 30,
+        "coverage": 0.8571428571428571,
+        "mae": 0.1042393861102075,
+        "rmse": 0.12816196763048754,
+        "bias": -0.051136456412222246
+      }
+    }
+  },
+  {
+    "source": "synthetic 72 bpm, no detector",
+    "preset": "auto",
+    "final_mode": "balanced",
+    "frames": 1050,
+    "throughput_fps": 183.4069208482976,
+    "elapsed_s": 5.7249747999885585,
+    "step_ms_p50": 3.4044499916490167,
+    "step_ms_p95": 30.758424993837234,
+    "cpu_core_equivalents": 0.9989126939059066,
+    "sampled_peak_rss_mib": 121.88671875,
+    "pulse_availability": 0.8571428571428571,
+    "comparison": {
+      "bpm": {
+        "reference_count": 35,
+        "matched": 30,
+        "coverage": 0.8571428571428571,
+        "mae": 0.1042393861102075,
+        "rmse": 0.12816196763048754,
+        "bias": -0.051136456412222246
+      }
+    }
+  }
+]

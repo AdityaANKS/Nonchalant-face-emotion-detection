@@ -73,6 +73,7 @@ class VocalMetrics:
     mfcc: Tuple[float, ...] = field(default_factory=tuple)
     mfcc_delta_norm: float = 0.0
     spectral_tilt_db: float | None = None
+    h1_h2_db: float | None = None
 
 
 class SubtleVocalAnalyzer:
@@ -116,12 +117,12 @@ class SubtleVocalAnalyzer:
 
     def _estimate_frame_f0_hnr(
         self, frame: np.ndarray, sr: int
-    ) -> Tuple[float | None, float | None]:
-        """Normalized autocorrelation F0 + Harmonics-to-Noise Ratio with Boersma window correction."""
+    ) -> Tuple[float | None, float | None, float | None]:
+        """Normalized autocorrelation F0 + HNR with Boersma correction & MLR octave check."""
         centered = frame - np.mean(frame)
         energy = float(np.dot(centered, centered))
         if energy <= 1e-10:
-            return None, None
+            return None, None, None
 
         hann = np.hanning(len(centered))
         win = centered * hann
@@ -129,7 +130,7 @@ class SubtleVocalAnalyzer:
         spec = np.fft.rfft(win, n=n_fft)
         acf = np.fft.irfft(np.abs(spec) ** 2, n=n_fft)[: len(win)]
         if acf[0] <= 1e-12:
-            return None, None
+            return None, None, None
         acf_norm = acf / acf[0]
 
         win_spec = np.fft.rfft(hann, n=n_fft)
@@ -140,7 +141,7 @@ class SubtleVocalAnalyzer:
         min_lag = max(1, int(sr / self.cfg.f0_max_hz))
         max_lag = min(len(acf_norm) - 1, int(sr / self.cfg.f0_min_hz))
         if max_lag <= min_lag + 1:
-            return None, None
+            return None, None, None
 
         search = acf_norm[min_lag : max_lag + 1]
         best_rel = int(np.argmax(search))
@@ -148,27 +149,59 @@ class SubtleVocalAnalyzer:
         r_max = float(acf_norm[best_lag])
 
         if r_max < 0.42:
-            return None, None
+            return None, None, None
 
-        if 0 < best_rel < len(search) - 1:
-            y0, y1, y2 = search[best_rel - 1], search[best_rel], search[best_rel + 1]
-            denom = 2.0 * (y0 - 2.0 * y1 + y2)
-            if abs(denom) > 1e-12:
-                delta = float(np.clip((y0 - y2) / denom, -0.5, 0.5))
-                best_lag_f = best_lag + delta
-            else:
-                best_lag_f = float(best_lag)
-        else:
-            best_lag_f = float(best_lag)
+        def _refine_lag(lag_idx: int) -> float:
+            rel = lag_idx - min_lag
+            if 0 < rel < len(search) - 1:
+                y0, y1, y2 = search[rel - 1], search[rel], search[rel + 1]
+                denom = 2.0 * (y0 - 2.0 * y1 + y2)
+                if abs(denom) > 1e-12:
+                    delta = float(np.clip((y0 - y2) / denom, -0.5, 0.5))
+                    return lag_idx + delta
+            return float(lag_idx)
 
+        best_lag_f = _refine_lag(best_lag)
         f0 = float(sr / max(best_lag_f, 1.0))
+
+        # Spectral harmonic lookup for H1-H2 & monotone likelihood-ratio octave check (Lemma 4.3)
+        mag_spec = np.abs(spec)
+        freqs_fft = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+
+        def _harm_amp(freq_hz: float) -> float:
+            if freq_hz >= sr * 0.5:
+                return 0.0
+            bin_f = freq_hz * n_fft / float(sr)
+            b0 = max(0, int(np.floor(bin_f)) - 1)
+            b1 = min(len(mag_spec), int(np.ceil(bin_f)) + 2)
+            return float(np.max(mag_spec[b0:b1])) if b1 > b0 else float(np.interp(freq_hz, freqs_fft, mag_spec))
+
+        def _harmonic_metrics(cand_f0: float) -> Tuple[float, float]:
+            a1 = _harm_amp(cand_f0)
+            a2 = _harm_amp(2.0 * cand_f0)
+            a3 = _harm_amp(3.0 * cand_f0)
+            a4 = _harm_amp(4.0 * cand_f0)
+            p_sum = a1 * a1 + a2 * a2 + a3 * a3 + a4 * a4
+            rho_2_1 = (a2 * a2 + a3 * a3) / max(p_sum, 1e-12)
+            h1_h2 = float(20.0 * np.log10(max(a1, 1e-8) / max(a2, 1e-8)))
+            return h1_h2, float(rho_2_1)
+
+        h1_h2_db, rho_2_1 = _harmonic_metrics(f0)
+        if rho_2_1 >= 0.50 and (2.0 * f0) <= self.cfg.f0_max_hz:
+            half_lag = int(round(best_lag_f * 0.5))
+            if min_lag <= half_lag <= max_lag and float(acf_norm[half_lag]) >= 0.42:
+                best_lag_f = _refine_lag(half_lag)
+                f0 = float(sr / max(best_lag_f, 1.0))
+                r_max = float(acf_norm[half_lag])
+                h1_h2_db, _ = _harmonic_metrics(f0)
+
         hnr_db = float(
             10.0
             * np.log10(
                 np.clip(r_max, 1e-4, 0.9999) / (1.0 - np.clip(r_max, 1e-4, 0.9999))
             )
         )
-        return f0, hnr_db
+        return f0, hnr_db, h1_h2_db
 
     def analyze(
         self,
@@ -229,6 +262,7 @@ class SubtleVocalAnalyzer:
         flux_vals: List[float] = []
         mfcc_frames: List[np.ndarray] = []
         tilt_vals: List[float] = []
+        h1_h2_vals: List[float] = []
 
         freqs = np.fft.rfftfreq(frame_len, d=1.0 / sr)
         hann = np.hanning(frame_len)
@@ -276,12 +310,14 @@ class SubtleVocalAnalyzer:
                     flux_vals.append(float(np.sqrt(np.mean((mag - self._prev_mag) ** 2))))
                 self._prev_mag = mag
 
-                f0, hnr = self._estimate_frame_f0_hnr(fr, sr)
+                f0, hnr, h1_h2 = self._estimate_frame_f0_hnr(fr, sr)
                 if f0 is not None:
                     f0_vals.append(f0)
                     voiced_amp.append(rms)
                     if hnr is not None:
                         hnr_vals.append(hnr)
+                    if h1_h2 is not None:
+                        h1_h2_vals.append(h1_h2)
 
         speech_ratio = float(np.mean(speech_flags)) if speech_flags else 0.0
         tail_n = max(1, min(len(speech_flags), 16))
@@ -351,6 +387,7 @@ class SubtleVocalAnalyzer:
                 mfcc_delta_norm = float(np.clip(np.mean(np.linalg.norm(diffs, axis=1)) / 8.0, 0.0, 1.0))
 
         spectral_tilt_db = float(np.median(tilt_vals)) if tilt_vals else None
+        h1_h2_db = float(np.median(h1_h2_vals)) if h1_h2_vals else None
 
         jitter_term = float(np.clip((jitter_pct - 1.2) / 3.5, 0.0, 1.0)) if jitter_pct is not None else 0.0
         hnr_term = float(np.clip((12.0 - hnr_db) / 10.0, 0.0, 1.0)) if hnr_db is not None else 0.0
@@ -393,4 +430,5 @@ class SubtleVocalAnalyzer:
             mfcc=mfcc_tuple,
             mfcc_delta_norm=mfcc_delta_norm,
             spectral_tilt_db=spectral_tilt_db,
+            h1_h2_db=h1_h2_db,
         )

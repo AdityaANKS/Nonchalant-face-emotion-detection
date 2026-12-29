@@ -37,6 +37,12 @@ class RPPGConfig:
     max_green_ac_std: float = 8.0
     min_roi_coherence: float = -0.25
     max_hr_slew_bpm_per_sec: float = 4.0
+    chrom_adaptive_sign: bool = True
+    enable_nlms_flicker: bool = True
+    nlms_mu0: float = 0.12
+    kalman_process_std_bpm: float = 3.2
+    kalman_meas_std_bpm: float = 4.0
+    kalman_chi2_alpha: float = 0.01
 
 
 @dataclass(slots=True)
@@ -99,6 +105,9 @@ class FusionConfig:
     au_micro_leak_threshold: float = 1.6
     vocal_pitch_shift_semitones: float = 1.5
     vocal_tension_threshold: float = 0.55
+    hmm_stay_prob: float = 0.85
+    dwell_updates: int = 1
+    softmax_temperature: float = 2.2
 
 
 @dataclass(slots=True)
@@ -115,10 +124,11 @@ class DeepFaceConfig:
     demography_interval_s: float = 4.0
     antispoof_interval_s: float = 0.8
     recognition_interval_s: float = 3.0
-    profiles_path: str = "data/subject_profiles.json"
+    profiles_path: str = "data/subject_profiles.dpapi"
     auto_load_baseline: bool = True
     recognition_threshold: float = 0.55
     device: str = "auto"
+    embedding_cache_delta_e: float = 1.5
 
 
 @dataclass(slots=True)

@@ -1,6 +1,6 @@
 [project]
 name = "nonchalant-affect"
-version = "0.1.0"
+version = "0.3.0"
 description = "Subtle/nonchalant facial micro-movement and rPPG pulse/HRV multimodal affective analysis, self-supervised training, and controlled data collection."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -11,14 +11,21 @@ dependencies = [
     "mediapipe>=0.10.14",
     "pandas>=2.1",
     "scikit-learn>=1.4",
-    "torch>=2.2",
+    "pywin32>=306; sys_platform == 'win32'",
+    "psutil>=5.9",
 ]
 
+[project.gui-scripts]
+nonchalant-desktop = "nonchalant_affect.apps.desktop:main"
+
 [project.optional-dependencies]
+desktop = ["PySide6-Essentials>=6.7", "sounddevice>=0.5"]
+training = ["torch>=2.2"]
 audio = [
     "sounddevice>=0.5",
 ]
 deepface = [
+    "torch>=2.2",
     "deepface>=0.0.105",
     "retina-face>=0.0.19",
     "gdown>=5.0",
@@ -26,6 +33,7 @@ deepface = [
     "beautifulsoup4>=4.12",
 ]
 dev = [
+    "torch>=2.2",
     "pytest>=8.0",
 ]
 

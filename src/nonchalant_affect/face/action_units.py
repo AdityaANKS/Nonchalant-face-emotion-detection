@@ -318,6 +318,7 @@ class SubtleFacialTracker:
         self._blink_timestamps: Deque[float] = deque()
         self._blink_durations: Deque[Tuple[float, float]] = deque()
         self._eye_closure_hist: Deque[Tuple[float, bool]] = deque()
+        self._eye_closure_sum: int = 0
         self._yawn_start_t: float | None = None
         self._last_yawn_t: float = -1e9
         self._lip_history: Deque[Tuple[float, float]] = deque()
@@ -335,6 +336,7 @@ class SubtleFacialTracker:
         self._blink_timestamps.clear()
         self._blink_durations.clear()
         self._eye_closure_hist.clear()
+        self._eye_closure_sum = 0
         self._yawn_start_t = None
         self._last_yawn_t = -1e9
         self._lip_history.clear()
@@ -457,10 +459,15 @@ class SubtleFacialTracker:
             droop = delta_r
         else:
             droop = delta_l
-        self._eye_closure_hist.append((timestamp, droop >= 0.38))
+        is_drooped = bool(droop >= 0.38)
+        self._eye_closure_hist.append((timestamp, is_drooped))
+        if is_drooped:
+            self._eye_closure_sum += 1
         while self._eye_closure_hist and (timestamp - self._eye_closure_hist[0][0]) > 20.0:
-            self._eye_closure_hist.popleft()
-        perclos = float(np.mean([c for _, c in self._eye_closure_hist])) if self._eye_closure_hist else 0.0
+            _, expired_closed = self._eye_closure_hist.popleft()
+            if expired_closed:
+                self._eye_closure_sum -= 1
+        perclos = float(self._eye_closure_sum / len(self._eye_closure_hist)) if self._eye_closure_hist else 0.0
 
         # Yawn detection: sustained wide jaw opening (>= 1.0s) without speech-like jaw chatter
         jaw_open = float(blendshapes.get("jawOpen", smooth_aus["AU26"])) if blendshapes else smooth_aus["AU26"]

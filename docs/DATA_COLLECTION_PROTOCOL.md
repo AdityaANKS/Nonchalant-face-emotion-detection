@@ -15,7 +15,7 @@ When building your own dataset or testing subjects for **nonchalant / suppressed
 
 ## 2. Standard 6-Phase Session Protocol (~125 seconds per subject)
 
-Implemented directly in `python -m nonchalant_affect collect --subject-id <id>` (records `video.mp4`, `audio.wav`, `frame_timestamps.csv`, and `markers.json`):
+Implemented directly in `python -m nonchalant_affect collect --subject-id <id> --audio` (omit `--audio` to disable microphone recording, records `video.mp4`, `audio.wav`, `frame_timestamps.csv`, and `markers.json`):
 
 | Phase | Duration | Task | Target Signal |
 | :--- | :--- | :--- | :--- |

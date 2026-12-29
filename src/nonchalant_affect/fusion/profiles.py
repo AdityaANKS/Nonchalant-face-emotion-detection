@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
+from nonchalant_affect import private_store
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -69,7 +69,7 @@ class SubjectProfile:
 class SubjectProfileStore:
     """Manages L2-normalized embedding lookup and calibrated baseline auto-loading."""
 
-    def __init__(self, store_path: str | Path = "data/subject_profiles.json") -> None:
+    def __init__(self, store_path: str | Path = "data/subject_profiles.dpapi") -> None:
         self.store_path = Path(store_path)
         self._profiles: Dict[str, SubjectProfile] = {}
         self.load()
@@ -80,14 +80,14 @@ class SubjectProfileStore:
             self._profiles = {}
             return
         try:
-            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            raw = private_store.read(self.store_path)
             loaded: Dict[str, SubjectProfile] = {}
             for item in raw.get("profiles", []):
                 prof = SubjectProfile.from_dict(item)
                 loaded[prof.profile_id] = prof
             self._profiles = loaded
-        except Exception:
-            self._profiles = {}
+        except Exception as exc:
+            raise ValueError("Cannot read profiles. The original file was preserved.") from exc
 
     def save(self) -> None:
         """Atomically persist numeric profiles to JSON (zero image data written)."""
@@ -96,9 +96,7 @@ class SubjectProfileStore:
             "version": 1,
             "profiles": [p.to_dict() for p in self._profiles.values()],
         }
-        tmp = self.store_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(self.store_path)
+        private_store.write(self.store_path, payload)
 
     def list_profiles(self) -> List[SubjectProfile]:
         return list(self._profiles.values())

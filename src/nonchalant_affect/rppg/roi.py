@@ -43,6 +43,56 @@ def _clip_polygon(pts: np.ndarray, width: int, height: int) -> np.ndarray:
     return clipped
 
 
+def welford_mean_std(
+    samples: np.ndarray,
+    max_subsample: int = 4000,
+    chunk_size: int = 128,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute channel-wise mean & std via streaming Welford recurrence (with Hoeffding subsampling)."""
+    arr = np.asarray(samples, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    n_total, n_cols = arr.shape
+    if n_total == 0:
+        return np.zeros(n_cols, dtype=np.float64), np.zeros(n_cols, dtype=np.float64)
+
+    if max_subsample > 0 and n_total > max_subsample:
+        idx = np.linspace(0, n_total - 1, max_subsample, dtype=int)
+        arr = arr[idx]
+        n_total = max_subsample
+
+    n_acc = 0
+    mean_acc = np.zeros(n_cols, dtype=np.float64)
+    m2_acc = np.zeros(n_cols, dtype=np.float64)
+    step = max(1, int(chunk_size))
+
+    for start in range(0, n_total, step):
+        blk = arr[start : start + step]
+        n_b = len(blk)
+        if step == 1:
+            n_acc += 1
+            delta = blk[0] - mean_acc
+            mean_acc = mean_acc + delta / n_acc
+            delta2 = blk[0] - mean_acc
+            m2_acc = m2_acc + delta * delta2
+        else:
+            mean_b = np.mean(blk, axis=0)
+            m2_b = np.sum((blk - mean_b) ** 2, axis=0)
+            if n_acc == 0:
+                n_acc = n_b
+                mean_acc = mean_b
+                m2_acc = m2_b
+            else:
+                n_new = n_acc + n_b
+                delta = mean_b - mean_acc
+                mean_acc = mean_acc + delta * (n_b / n_new)
+                m2_acc = m2_acc + m2_b + (delta ** 2) * (n_acc * n_b / n_new)
+                n_acc = n_new
+
+    std_acc = np.sqrt(np.maximum(0.0, m2_acc / max(1, n_acc)))
+    return mean_acc, std_acc
+
+
 def _mean_rgb_in_polygon(
     frame_rgb: np.ndarray,
     polygon: np.ndarray,
@@ -93,9 +143,9 @@ def _mean_rgb_in_polygon(
         return np.zeros(3, dtype=np.float64), 0.0, glare_detected
 
     skin_pixels = patch[valid].astype(np.float64)
-    mean_rgb = skin_pixels.mean(axis=0)
+    mean_rgb, channel_std = welford_mean_std(skin_pixels, max_subsample=4000)
     # High spatial std inside a tiny cheek/forehead patch signals hand/hair/frame occlusion
-    spatial_std = float(np.mean(np.std(skin_pixels, axis=0)))
+    spatial_std = float(np.mean(channel_std))
     uniformity_score = float(np.clip(1.0 - max(0.0, spatial_std - 28.0) / 45.0, 0.25, 1.0))
 
     valid_fraction = valid_count / float(total_poly_pixels)

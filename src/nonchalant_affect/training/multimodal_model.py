@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -121,6 +121,68 @@ class NonchalantMultimodalNet(nn.Module):
         """Initialize visual micro-expression encoder from SSL pretrained weights."""
         ckpt = torch.load(ssl_checkpoint_path, map_location="cpu", weights_only=True)
         self.visual_encoder.load_state_dict(ckpt["encoder_state_dict"])
+
+    def encode_context_kv(
+        self,
+        phys: torch.Tensor,
+        audio: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Project and cache multi-head (K, V) tensors for slow phys/audio context tokens."""
+        phys_tokens = self.phys_encoder(phys)
+        if audio is not None:
+            audio_tokens = self.audio_encoder(audio)
+            context_tokens = torch.cat([phys_tokens, audio_tokens], dim=1)
+        else:
+            context_tokens = phys_tokens
+
+        e_dim = self.cross_attn.embed_dim
+        n_heads = self.cross_attn.num_heads
+        head_dim = e_dim // n_heads
+        w_in = self.cross_attn.in_proj_weight
+        b_in = self.cross_attn.in_proj_bias
+
+        w_k = w_in[e_dim : 2 * e_dim]
+        w_v = w_in[2 * e_dim :]
+        b_k = b_in[e_dim : 2 * e_dim] if b_in is not None else None
+        b_v = b_in[2 * e_dim :] if b_in is not None else None
+
+        bsz, ctx_len, _ = context_tokens.shape
+        k_proj = F.linear(context_tokens, w_k, b_k).view(bsz, ctx_len, n_heads, head_dim).transpose(1, 2)
+        v_proj = F.linear(context_tokens, w_v, b_v).view(bsz, ctx_len, n_heads, head_dim).transpose(1, 2)
+        return k_proj, v_proj
+
+    def forward_with_cached_kv(
+        self,
+        visual: torch.Tensor,
+        cached_kv: Tuple[torch.Tensor, torch.Tensor],
+    ) -> Dict[str, torch.Tensor]:
+        """Run fast visual encoding + cross-attention against cached (K, V) context tensors."""
+        vis_tokens = self.visual_encoder(visual)  # (B, Tv, E)
+        k_proj, v_proj = cached_kv
+
+        e_dim = self.cross_attn.embed_dim
+        n_heads = self.cross_attn.num_heads
+        head_dim = e_dim // n_heads
+        w_q = self.cross_attn.in_proj_weight[:e_dim]
+        b_q = self.cross_attn.in_proj_bias[:e_dim] if self.cross_attn.in_proj_bias is not None else None
+
+        bsz, vis_len, _ = vis_tokens.shape
+        q_proj = F.linear(vis_tokens, w_q, b_q).view(bsz, vis_len, n_heads, head_dim).transpose(1, 2)
+        drop_p = self.cross_attn.dropout if self.training else 0.0
+        attn_heads = F.scaled_dot_product_attention(q_proj, k_proj, v_proj, dropout_p=drop_p)
+        attn_flat = attn_heads.transpose(1, 2).contiguous().view(bsz, vis_len, e_dim)
+        attended_ctx = self.cross_attn.out_proj(attn_flat)
+
+        vis_pooled = vis_tokens.mean(dim=1)
+        ctx_pooled = attended_ctx.mean(dim=1)
+        fused = self.fusion_norm(torch.cat([vis_pooled, ctx_pooled], dim=-1))
+        feat = self.shared_mlp(fused)
+        return {
+            "arousal": torch.sigmoid(self.arousal_head(feat)).squeeze(-1),
+            "valence": torch.tanh(self.valence_head(feat)).squeeze(-1),
+            "suppression": torch.sigmoid(self.suppression_head(feat)).squeeze(-1),
+            "state_logits": self.state_head(feat),
+        }
 
     def forward(
         self,
